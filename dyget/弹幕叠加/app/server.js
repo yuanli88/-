@@ -7,7 +7,7 @@
   两个身份：
 
   1. 采集端：通过 Edge 调试通道读直播间弹幕，把结果落到 runtime/ 里。
-     弹幕窗（danmaku.ps1）读这两个文件，两个进程之间不直接通信。
+     弹幕窗（danmaku-dib.ps1）读这两个文件，两个进程之间不直接通信。
 
        runtime/state.json    整体状态，每秒覆盖写
        runtime/danmaku.jsonl 新弹幕，只追加
@@ -251,9 +251,9 @@ let active = !UI;
 // 由控制中心拉起，进程句柄留在这里，点「停止」时按 pid 整棵树杀掉
 let overlay = null;
 
-// 弹幕窗的显示参数：区域 + 字号 + 渲染方式。改了要重启弹幕窗才生效，存在 runtime 里下次接着用
+// 弹幕窗的显示参数：区域 + 字号。改了要重启弹幕窗才生效，存在 runtime 里下次接着用
 const CFG_FILE = path.join(RUNTIME, 'overlay-config.json');
-const overlayCfg = { region: 'full', fontSize: 30, renderer: 'wpf' };
+const overlayCfg = { region: 'full', fontSize: 30 };
 
 // 同屏条数上限。0 = 不设上限，能挂多少条由轨道让位自己决定（半屏 10 条轨道，每轨
 // 能同时容几条取决于弹幕长度和速度；实测自然上限见项目记录）
@@ -264,7 +264,6 @@ try {
   const saved = JSON.parse(fs.readFileSync(CFG_FILE, 'utf8'));
   if (['full', 'half', 'quarter'].includes(saved.region)) overlayCfg.region = saved.region;
   if (Number.isFinite(saved.fontSize)) overlayCfg.fontSize = saved.fontSize;
-  if (saved.renderer === 'dib' || saved.renderer === 'wpf') overlayCfg.renderer = saved.renderer;
 } catch {}
 
 function saveCfg() {
@@ -330,11 +329,10 @@ const PS_EXE = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'W
 
 function startOverlay(extraArgs) {
   if (overlay) return { ok: true, note: '已经在跑了' };
-  // 两套渲染并存：wpf 是原来那份，dib 是 32 位 DIB + UpdateLayeredWindow 那版。
-  // 参数、数据源、统计文件都一致，只是画法不同，可以随时切回来
-  const scriptName = overlayCfg.renderer === 'dib' ? 'danmaku-dib.ps1' : 'danmaku.ps1';
-  const script = path.join(ROOT, 'app', scriptName);
-  if (!fs.existsSync(script)) return { ok: false, note: `找不到 app\\${scriptName}` };
+  // 只有一套渲染：danmaku-dib.ps1 + DibOverlay.cs（32 位 DIB + UpdateLayeredWindow）。
+  // 原来那版 WPF 的 danmaku.ps1 在 90 条以上会掉到 60 帧、单核 87%，已删掉
+  const script = path.join(ROOT, 'app', 'danmaku-dib.ps1');
+  if (!fs.existsSync(script)) return { ok: false, note: '找不到 app\\danmaku-dib.ps1' };
   const argv = ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', script,
     '-Region', overlayCfg.region,
     '-FontSize', String(overlayCfg.fontSize),
@@ -356,7 +354,7 @@ function startOverlay(extraArgs) {
     // 我们自己杀的（点「关闭弹幕窗」）不算异常
     if (p.__stopping) return;
     if (code && code !== 0) {
-      console.log(`弹幕窗异常退出（代码 ${code}）。排查：在命令行里跑 powershell -NoProfile -STA -File app\\${scriptName} -Demo，看它报什么`);
+      console.log(`弹幕窗异常退出（代码 ${code}）。排查：在命令行里跑 powershell -NoProfile -STA -File app\\danmaku-dib.ps1 -Demo，看它报什么`);
     } else {
       console.log('弹幕窗已关闭');
     }
@@ -791,21 +789,18 @@ function startUi() {
           const region = ['full', 'half', 'quarter'].includes(body.region) ? body.region : overlayCfg.region;
           let fontSize = Number(body.fontSize);
           fontSize = Number.isFinite(fontSize) ? Math.min(60, Math.max(18, Math.round(fontSize))) : overlayCfg.fontSize;
-          const renderer = body.renderer === 'dib' || body.renderer === 'wpf' ? body.renderer : overlayCfg.renderer;
 
-          const changed = region !== overlayCfg.region || fontSize !== overlayCfg.fontSize || renderer !== overlayCfg.renderer;
+          const changed = region !== overlayCfg.region || fontSize !== overlayCfg.fontSize;
           overlayCfg.region = region;
           overlayCfg.fontSize = fontSize;
-          overlayCfg.renderer = renderer;
           saveCfg();
 
           // 弹幕窗是启动时读参数的，正在跑就重启一次让它生效
           if (changed && overlay) {
             stopOverlay();
             startOverlay();
-            const label = renderer === 'dib' ? 'DIB' : 'WPF';
-            console.log(`显示的设置改了：区域 ${region}，字号 ${fontSize}，渲染 ${label}，弹幕窗已重启`);
-            return json(res, 200, { ok: true, note: `已应用，弹幕窗重启了（${label} 渲染）`, cfg: overlayCfg });
+            console.log(`显示的设置改了：区域 ${region}，字号 ${fontSize}，弹幕窗已重启`);
+            return json(res, 200, { ok: true, note: '已应用，弹幕窗重启了', cfg: overlayCfg });
           }
           return json(res, 200, { ok: true, note: changed ? '已保存，开弹幕窗时生效' : '没有变化', cfg: overlayCfg });
         }

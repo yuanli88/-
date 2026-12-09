@@ -147,14 +147,6 @@
 
   <section class="tune">
     <div class="row">
-      <span class="k">渲染</span>
-      <div class="chips" id="renderers">
-        <button class="chip" data-renderer="wpf">WPF</button>
-        <button class="chip" data-renderer="dib">DIB（实验）</button>
-      </div>
-      <span class="tip">DIB 用内存位图合成，实测 CPU 少一半；WPF 字形更细致</span>
-    </div>
-    <div class="row">
       <span class="k">弹幕区域</span>
       <div class="chips" id="regions">
         <button class="chip" data-region="full">全屏</button>
@@ -239,9 +231,6 @@ function paint(s){
     document.querySelectorAll('#regions .chip').forEach((b) => {
       b.classList.toggle('on', b.dataset.region === cfg.region);
     });
-    document.querySelectorAll('#renderers .chip').forEach((b) => {
-      b.classList.toggle('on', b.dataset.renderer === (cfg.renderer || 'wpf'));
-    });
     const fs = $('fs');
     // 正在拖的时候别被每秒的刷新拽回去
     if (document.activeElement !== fs) {
@@ -264,13 +253,12 @@ function paint(s){
   const ovLine = $('s-ov');
   if (ov) {
     const lost = (ov.dropQueue || 0) + (ov.dropOld || 0);
-    // WPF 那版不报 renderer 字段，没这个字段就是 WPF
-    const rname = ov.renderer === 'dib' ? 'DIB' : 'WPF';
     const fps = Number.isFinite(ov.fps) ? `，${Math.round(ov.fps)} 帧` : '';
-    // 上限跟着区域走，直接显示"屏上 N/上限"，免得"已丢"那个数和采集那边混起来
+    // 上限跟着区域走，直接显示"屏上 N/上限"，免得"已丢"那个数和采集那边混起来。
+    // 0 表示不设上限，这时候不显示分母
     const cap = (s.overlayCfg && s.overlayCfg.maxItems) || 0;
     ovLine.style.display = '';
-    ovLine.textContent = `弹幕窗（${rname}）：屏上 ${ov.onscreen}${cap ? '/' + cap : ''} 条，排队 ${ov.queued} 条，轨道 ${ov.lanesUsed}/${ov.lanes}${fps}` +
+    ovLine.textContent = `弹幕窗：屏上 ${ov.onscreen}${cap ? '/' + cap : ''} 条，排队 ${ov.queued} 条，轨道 ${ov.lanesUsed}/${ov.lanes}${fps}` +
       (lost ? `，已丢 ${lost} 条（队列满 ${ov.dropQueue}，到上限挤掉 ${ov.dropOld}）` : '，没丢过');
   } else {
     ovLine.style.display = 'none';
@@ -379,12 +367,6 @@ $('regions').onclick = (e) => {
   const b = e.target.closest('button[data-region]');
   if (!b || b.classList.contains('on')) return;
   applyCfg({ region: b.dataset.region });
-};
-
-$('renderers').onclick = (e) => {
-  const b = e.target.closest('button[data-renderer]');
-  if (!b || b.classList.contains('on')) return;
-  applyCfg({ renderer: b.dataset.renderer });
 };
 
 $('fs').oninput = () => { $('fs-val').textContent = $('fs').value; };
