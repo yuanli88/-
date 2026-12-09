@@ -17,7 +17,7 @@
 param(
   [int]$FontSize = 30,
   [double]$Speed = 180,
-  [int]$MaxItems = 26,
+  [int]$MaxItems = 0,
   [double]$Opacity = 0.95,
   [int]$Margin = 48,
   [ValidateSet('full', 'half', 'quarter')][string]$Region = 'full',

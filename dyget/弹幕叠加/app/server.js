@@ -255,10 +255,10 @@ let overlay = null;
 const CFG_FILE = path.join(RUNTIME, 'overlay-config.json');
 const overlayCfg = { region: 'full', fontSize: 30, renderer: 'wpf' };
 
-// 同屏条数上限。轨道越多能挂的越多：全屏 21 条轨道、半屏 10 条、四分之一 4 条。
-// 半屏按每轨 5 条给到 50。这个值只决定"超过就撤最旧的"，能不能上轨另有轨道判定管
-const MAX_ITEMS = { full: 26, half: 50, quarter: 26 };
-const maxItemsFor = (region) => MAX_ITEMS[region] || 26;
+// 同屏条数上限。0 = 不设上限，能挂多少条由轨道让位自己决定（半屏 10 条轨道，每轨
+// 能同时容几条取决于弹幕长度和速度；实测自然上限见项目记录）
+const MAX_ITEMS = { full: 0, half: 0, quarter: 0 };
+const maxItemsFor = (region) => (region in MAX_ITEMS ? MAX_ITEMS[region] : 0);
 
 try {
   const saved = JSON.parse(fs.readFileSync(CFG_FILE, 'utf8'));

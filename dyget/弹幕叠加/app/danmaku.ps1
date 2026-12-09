@@ -1,7 +1,7 @@
 ﻿param(
   [int]$FontSize = 30,
   [double]$Speed = 180,
-  [int]$MaxItems = 26,
+  [int]$MaxItems = 0,
   [double]$Opacity = 0.95,
   [int]$Margin = 48,
   [ValidateSet('full', 'half', 'quarter')][string]$Region = 'full',
@@ -173,13 +173,16 @@ function Add-Bubble {
   $laneLast[$lane] = $it
   [void]$items.Add($it)
 
-  while ($items.Count -gt $MaxItems) {
-    $old = $items[0]
-    $canvas.Children.Remove($old.El)
-    # 轨道记录要跟着清掉，否则那条轨道会一直以为还被它占着
-    if ([object]::ReferenceEquals($laneLast[$old.Lane], $old)) { $laneLast[$old.Lane] = $null }
-    $items.RemoveAt(0)
-    $script:dropOld++
+  # -MaxItems 0 表示不设上限：能挂多少条完全由轨道让位决定，不再强制撤最旧的
+  if ($MaxItems -gt 0) {
+    while ($items.Count -gt $MaxItems) {
+      $old = $items[0]
+      $canvas.Children.Remove($old.El)
+      # 轨道记录要跟着清掉，否则那条轨道会一直以为还被它占着
+      if ([object]::ReferenceEquals($laneLast[$old.Lane], $old)) { $laneLast[$old.Lane] = $null }
+      $items.RemoveAt(0)
+      $script:dropOld++
+    }
   }
   return $true
 }

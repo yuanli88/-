@@ -361,11 +361,14 @@ public class DibOverlay
         items.Add(it);
         laneLast[lane] = it;
 
-        while (items.Count > maxItems) {
-            Item old = items[0];
-            if (laneLast[old.Lane] == old) laneLast[old.Lane] = null;
-            items.RemoveAt(0);
-            dropOld++;
+        // maxItems <= 0 表示不设上限：能挂多少条完全由轨道让位决定
+        if (maxItems > 0) {
+            while (items.Count > maxItems) {
+                Item old = items[0];
+                if (laneLast[old.Lane] == old) laneLast[old.Lane] = null;
+                items.RemoveAt(0);
+                dropOld++;
+            }
         }
         return true;
     }
