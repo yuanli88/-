@@ -204,11 +204,16 @@ $script:lastAnimate = 0.0
 $poll = New-Object System.Windows.Threading.DispatcherTimer
 $poll.Interval = [TimeSpan]::FromMilliseconds(120)
 $poll.Add_Tick({
-  if (-not $Demo) { Read-Feed }
-  while ($script:pending.Count -gt 0) {
-    $o = $script:pending[0]
-    $script:pending.RemoveAt(0)
-    Add-Bubble -user $o.u -text $o.t -kind $o.k
+  # 采集端重启、文件被换掉的那一瞬间会读不到，别让整个窗口跟着崩
+  try {
+    if (-not $Demo) { Read-Feed }
+    while ($script:pending.Count -gt 0) {
+      $o = $script:pending[0]
+      $script:pending.RemoveAt(0)
+      Add-Bubble -user $o.u -text $o.t -kind $o.k
+    }
+  } catch {
+    $script:pos = 0L
   }
 })
 

@@ -47,8 +47,9 @@ const BROWSERS = [
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const now = () => Date.now();
 
-// 弹幕容器：抖音的混淆类名会随版本变，webcast-chatroom 这个语义类名不会
-const SEL = 'div[class*="webcast-chatroom___list"] > div > div';
+// 弹幕条目：用语义类名 webcast-chatroom___item 直接选，别依赖容器嵌套层级
+// （实测同一个直播间，容器 ___list 下面有时只包一层 div，`> div > div` 会取空）
+const SEL = '[class~="webcast-chatroom___item"]';
 
 class Conn {
   constructor(url) {
@@ -148,7 +149,9 @@ async function ev(c, expr) {
 const readExpr = (sel) => `(() => {
   const out = { url: location.href, title: document.title, vis: document.visibilityState, fresh: [], total: 0, meta: {} };
 
-  const m = location.pathname.match(/^\\/(\\d+)/);
+  // 抖音有两套地址：live.douyin.com/<房间号>，和 www.douyin.com/follow/live/<房间号>（关注页里嵌的播放器）
+  // 后者 pathname 不是 /数字 开头，所以房间号改成从整条 path 里捞第一段 6 位以上数字
+  const m = location.pathname.match(/(\\d{6,})/);
   out.room = m ? m[1] : '';
   const tm = document.title.match(/^(.*?)的抖音直播间/);
   out.anchor = tm ? tm[1] : '';
@@ -163,12 +166,12 @@ const readExpr = (sel) => `(() => {
     if (hit) out.meta.quality = hit[0];
   }
 
-  const el = document.querySelector(${JSON.stringify(sel)});
-  if (!el) return out;
-
+  // 有弹幕容器就开始读，不要求一定解析出房间号（关注页那套地址的房间号可能取不到）
+  out.hasChat = !!document.querySelector('div[class*="webcast-chatroom___list"]');
+  const nodes = document.querySelectorAll(${JSON.stringify(sel)});
   if (!window.__dmSeen) window.__dmSeen = new WeakSet();
-  out.total = el.children.length;
-  for (const k of el.children) {
+  out.total = nodes.length;
+  for (const k of nodes) {
     if (window.__dmSeen.has(k)) continue;
     window.__dmSeen.add(k);
     const t = (k.textContent || '').trim().replace(/\\s+/g, ' ');
@@ -328,7 +331,7 @@ async function loop() {
           state.height = (r.meta && r.meta.h) || 0;
           state.quality = (r.meta && r.meta.quality) || '';
 
-          if (!r.room) {
+          if (!r.hasChat && !r.room) {
             state.phase = 'waiting-room';
             state.note = '还没进直播间，进去后自动开始';
           } else {
