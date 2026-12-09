@@ -1,6 +1,6 @@
 ﻿param(
   [int]$FontSize = 30,
-  [double]$Speed = 36,
+  [double]$Speed = 180,
   [int]$MaxItems = 26,
   [double]$Opacity = 0.95,
   [int]$Margin = 48,
@@ -80,6 +80,14 @@ $brushEnter = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.M
 
 $items = New-Object System.Collections.ArrayList
 
+# 弹幕轨道：一条弹幕占一行，从右边缘往左走。新弹幕上轨前先看那条轨道让没让开，
+# 让开了才放进去，避免后一条追尾前一条糊成一团。
+$laneH = $lineH
+$laneCount = [Math]::Max(1, [Math]::Floor(($win.Height - 2 * $Margin) / $laneH))
+$laneGap = 48
+$laneLast = New-Object object[] $laneCount
+$maxBubble = [Math]::Min($maxW, $win.Width * 0.62)
+
 function Add-Bubble {
   param([string]$user, [string]$text, [string]$kind)
 
@@ -87,7 +95,7 @@ function Add-Bubble {
   $tb.FontFamily = $fontFamily
   $tb.FontSize = $FontSize
   $tb.FontWeight = $bold
-  $tb.MaxWidth = $maxW
+  $tb.MaxWidth = $maxBubble
   $tb.TextTrimming = 'CharacterEllipsis'
   $tb.Effect = $shadow
 
@@ -108,20 +116,38 @@ function Add-Bubble {
   $r3.Foreground = $bText
   [void]$tb.Inlines.Add($r3)
 
-  [void]$canvas.Children.Add($tb)
-  [System.Windows.Controls.Canvas]::SetLeft($tb, $Margin)
+  # 上轨之前量一下宽度：轨道让位、出屏删除都要用
+  $tb.Measure((New-Object System.Windows.Size -ArgumentList ([double]::PositiveInfinity), ([double]::PositiveInfinity)))
+  $w = [Math]::Ceiling($tb.DesiredSize.Width)
+  if ($w -le 0) { $w = $FontSize * 4 }
 
-  # 从底部往上叠：新的贴底，旧的被顶上去
-  $bottom = $win.Height - $Margin
-  $y = $bottom - $lineH
-  for ($i = $items.Count - 1; $i -ge 0; $i--) {
-    if ($items[$i].Y -gt ($y - $lineH)) {
-      $items[$i].Y = $y - $lineH
-      $y = $items[$i].Y
-    } else { break }
+  $free = New-Object System.Collections.ArrayList
+  for ($i = 0; $i -lt $laneCount; $i++) {
+    $last = $laneLast[$i]
+    if (-not $last -or ($win.Width - $last.X) -ge ($last.W + $laneGap)) { [void]$free.Add($i) }
   }
+
+  if ($free.Count -gt 0) {
+    $lane = $free[(Get-Random -Maximum $free.Count)]
+  } else {
+    # 实在都占着，就挑跑得最远的那条，至少不会立刻压上
+    $lane = 0
+    $best = -1.0
+    for ($i = 0; $i -lt $laneCount; $i++) {
+      $t = $win.Width - $laneLast[$i].X
+      if ($t -gt $best) { $best = $t; $lane = $i }
+    }
+  }
+
+  $x = [double]$win.Width
+  $y = $Margin + $lane * $laneH
+  [System.Windows.Controls.Canvas]::SetLeft($tb, $x)
   [System.Windows.Controls.Canvas]::SetTop($tb, $y)
-  [void]$items.Add([pscustomobject]@{ El = $tb; Y = $y })
+  [void]$canvas.Children.Add($tb)
+
+  $it = [pscustomobject]@{ El = $tb; X = $x; Y = $y; W = $w; Lane = $lane }
+  $laneLast[$lane] = $it
+  [void]$items.Add($it)
 
   while ($items.Count -gt $MaxItems) {
     $canvas.Children.Remove($items[0].El)
@@ -188,12 +214,12 @@ function Ontick {
   $shift = $Speed * ($dt / 1000.0)
   for ($i = $items.Count - 1; $i -ge 0; $i--) {
     $it = $items[$i]
-    $it.Y = $it.Y - $shift
-    if ($it.Y -lt (-$lineH)) {
+    $it.X = $it.X - $shift
+    if (($it.X + $it.W) -lt 0) {
       $canvas.Children.Remove($it.El)
       $items.RemoveAt($i)
     } else {
-      [System.Windows.Controls.Canvas]::SetTop($it.El, $it.Y)
+      [System.Windows.Controls.Canvas]::SetLeft($it.El, $it.X)
     }
   }
 }
