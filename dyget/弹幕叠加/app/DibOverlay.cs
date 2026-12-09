@@ -123,6 +123,7 @@ public class DibOverlay
 
     int dropQueue, dropOld;
     long feedPos;
+    bool feedPrimed;   // 首次轮询要把位置跳到文件末尾，见 PollFeed
     double lastPollMs, lastAdmitMs, lastStatsMs, lastDemoMs, lastTickMs;
     long frames;
     Stopwatch sw;
@@ -550,8 +551,15 @@ public class DibOverlay
         try {
             if (!File.Exists(feedPath)) return;
             long len = new FileInfo(feedPath).Length;
-            if (len < feedPos) feedPos = 0;
-            if (len <= feedPos) return;
+
+            // 第一次轮询先跳到文件末尾：jsonl 里躺着的是往次抓的整段历史，
+            // 从 0 开始读会一股脑灌进队列（60 上限），既全被挤掉，屏幕上还全是几分钟前的话。
+            // 弹幕窗只负责"点了打开之后"新写进来的行。
+            if (!feedPrimed) { feedPrimed = true; feedPos = len; return; }
+
+            // 文件被换掉/清空：也从新末尾接着走，不回放
+            if (len < feedPos) { feedPos = len; return; }
+            if (len == feedPos) return;
 
             string txt;
             using (var fs = new FileStream(feedPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) {
@@ -580,7 +588,8 @@ public class DibOverlay
                 }
             }
         } catch {
-            feedPos = 0;   // 文件被换掉/正被写，下一轮从头来
+            // 读失败就保持位置不动，下一轮重试。
+            // 以前这里把 feedPos 归零，一次抖动就会把整段历史重放一遍
         }
     }
 
