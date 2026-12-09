@@ -4,8 +4,9 @@
 # 抖音直播直链：带时效签名，每次开播都变
 dyget/last-url.txt
 
-# dyget 的独立浏览器实例：487MB，含登录态与 Cookie，不入库
+# 独立浏览器实例：几百 MB，含登录态与 Cookie，不入库
 dyget/edge-profile-*/
+dyget/弹幕叠加/edge-profile-*/
 
 # mpv 二进制 124MB，只保留配置
 dyget/mpv/*
@@ -19,3 +20,4 @@ dyget/_*
 
 # 运行期数据：状态快照与弹幕流，每次启动都会重建
 dyget/runtime/
+dyget/弹幕叠加/runtime/
