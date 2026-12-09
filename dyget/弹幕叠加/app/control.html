@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>弹幕控制中心</title>
+<style>
+  :root{
+    --bg:#0b0d10; --panel:#14171c; --line:#232830;
+    --text:#e8ecf1; --dim:#8b95a3;
+    --cyan:#25f4ee; --pink:#fe2c55; --ok:#3ddc84; --warn:#ffb020;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0; background:var(--bg); color:var(--text);
+    font-family:"Microsoft YaHei UI","Segoe UI",system-ui,sans-serif;
+    font-size:14px; display:flex; flex-direction:column;
+  }
+  header{
+    padding:18px 22px 14px; border-bottom:1px solid var(--line);
+    display:flex; align-items:baseline; gap:12px;
+  }
+  h1{margin:0; font-size:17px; font-weight:600; letter-spacing:.5px}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--dim);display:inline-block}
+  .dot.on{background:var(--ok); box-shadow:0 0 8px var(--ok)}
+  #hint{color:var(--dim); font-size:12px; margin-left:auto}
+
+  main{padding:18px 22px; display:flex; flex-direction:column; gap:16px; flex:1; min-height:0}
+
+  .bar{display:flex; gap:10px; flex-wrap:wrap}
+  button{
+    font:inherit; font-weight:600; color:var(--text);
+    background:var(--panel); border:1px solid var(--line);
+    padding:11px 18px; border-radius:9px; cursor:pointer;
+    transition:border-color .15s, background .15s, transform .06s;
+  }
+  button:hover:not(:disabled){border-color:#3a4250}
+  button:active:not(:disabled){transform:translateY(1px)}
+  button:disabled{opacity:.4; cursor:default}
+  button.primary{border-color:#255b5a; background:#10201f; color:var(--cyan)}
+  button.danger{border-color:#4a2029; background:#1e1216; color:var(--pink)}
+  button.on{border-color:#255b5a; color:var(--cyan)}
+  button.ghost{margin-left:auto; background:transparent; border-color:transparent; color:var(--dim); font-weight:400}
+  button.ghost:hover{color:var(--text); border-color:var(--line)}
+
+  section{background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px 18px}
+  .grid{display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:14px 18px}
+  .cell .k{color:var(--dim); font-size:12px; margin-bottom:5px}
+  .cell .v{font-size:15px; font-variant-numeric:tabular-nums; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .v.big{font-size:20px; font-weight:600; color:var(--cyan)}
+
+  .logs{flex:1; min-height:120px; display:flex; flex-direction:column}
+  .logs h2{margin:0 0 10px; font-size:12px; color:var(--dim); font-weight:500; letter-spacing:.5px}
+  pre{
+    margin:0; flex:1; overflow:auto; white-space:pre-wrap; word-break:break-all;
+    font-family:Consolas,"Cascadia Mono",monospace; font-size:12px; line-height:1.6;
+    color:#b6c0cd; background:#0e1116; border:1px solid var(--line); border-radius:8px; padding:12px;
+  }
+  .err{color:var(--pink)}
+  #toast{
+    position:fixed; left:50%; bottom:26px; transform:translateX(-50%);
+    background:#1b2027; border:1px solid var(--line); border-radius:8px;
+    padding:10px 16px; font-size:13px; opacity:0; transition:opacity .2s;
+    pointer-events:none; max-width:80%;
+  }
+  #toast.show{opacity:1}
+</style>
+</head>
+<body>
+<header>
+  <span class="dot" id="dot"></span>
+  <h1>弹幕控制中心</h1>
+  <span id="hint">小黄鸭盖住画面后，用 Ctrl+Alt+D 关弹幕窗</span>
+</header>
+
+<main>
+  <div class="bar">
+    <button id="b-open">打开抖音</button>
+    <button id="b-start" class="primary">开始抓弹幕</button>
+    <button id="b-overlay">打开弹幕窗</button>
+    <button id="b-stop" class="danger">全部停止</button>
+    <button id="b-quit" class="ghost">退出控制端</button>
+  </div>
+
+  <section>
+    <div class="grid">
+      <div class="cell"><div class="k">采集状态</div><div class="v" id="s-phase">—</div></div>
+      <div class="cell"><div class="k">直播间</div><div class="v" id="s-room">—</div></div>
+      <div class="cell"><div class="k">主播</div><div class="v" id="s-anchor">—</div></div>
+      <div class="cell"><div class="k">画面</div><div class="v" id="s-size">—</div></div>
+      <div class="cell"><div class="k">弹幕速率</div><div class="v big" id="s-rate">0 /10秒</div></div>
+      <div class="cell"><div class="k">累计</div><div class="v" id="s-total">0 条</div></div>
+      <div class="cell"><div class="k">弹幕窗</div><div class="v" id="s-overlay">未启动</div></div>
+      <div class="cell"><div class="k">浏览器</div><div class="v" id="s-browser">未打开</div></div>
+    </div>
+  </section>
+
+  <section class="logs">
+    <h2>日志</h2>
+    <pre id="log"></pre>
+  </section>
+</main>
+
+<div id="toast"></div>
+
+<script>
+const PHASE = {
+  starting:'启动中', idle:'待机', attached:'已接入', 'no-page':'找不到页面',
+  'waiting-room':'等待进入直播间', reading:'正在读取', error:'出错'
+};
+
+const $ = (id) => document.getElementById(id);
+let snap = null;
+
+function toast(msg){
+  const t = $('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(t._h);
+  t._h = setTimeout(() => t.classList.remove('show'), 2200);
+}
+
+async function post(path){
+  try{
+    const r = await fetch(path, { method:'POST' });
+    const j = await r.json();
+    if (j.note) toast(j.note);
+    await refresh();
+  }catch(e){
+    toast('请求失败：' + e.message);
+  }
+}
+
+function paint(s){
+  snap = s;
+  const st = s.state || {};
+  $('dot').className = 'dot' + (s.active && st.phase === 'reading' ? ' on' : '');
+  $('s-phase').textContent = PHASE[st.phase] || st.phase || '—';
+  $('s-room').textContent = st.room || '—';
+  $('s-anchor').textContent = st.anchor || '—';
+  $('s-size').textContent = st.width ? st.width + '×' + st.height : '—';
+  $('s-rate').textContent = (st.rate || 0) + ' /10秒';
+  $('s-total').textContent = (st.danmakuTotal || 0) + ' 条';
+  $('s-overlay').textContent = s.overlay ? '运行中' : '未启动';
+  $('s-browser').textContent = s.browser ? '已打开' : '未打开';
+
+  const bStart = $('b-start'), bOverlay = $('b-overlay');
+  bStart.textContent = s.active ? '停止抓弹幕' : '开始抓弹幕';
+  bStart.className = s.active ? '' : 'primary';
+  bOverlay.textContent = s.overlay ? '关闭弹幕窗' : '打开弹幕窗';
+  bOverlay.className = s.overlay ? 'on' : '';
+
+  const lines = s.log || [];
+  const box = $('log');
+  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  box.textContent = lines.join('\n');
+  if (atBottom) box.scrollTop = box.scrollHeight;
+}
+
+async function refresh(){
+  try{
+    const r = await fetch('/api/state', { cache:'no-store' });
+    paint(await r.json());
+  }catch(e){
+    $('dot').className = 'dot';
+    $('s-phase').textContent = '连不上控制端';
+  }
+}
+
+$('b-open').onclick = () => post('/api/open-browser');
+$('b-start').onclick = () => post(snap && snap.active ? '/api/stop' : '/api/start');
+$('b-overlay').onclick = () => post(snap && snap.overlay ? '/api/overlay/stop' : '/api/overlay/start');
+$('b-stop').onclick = async () => {
+  await post('/api/overlay/stop');
+  await post('/api/stop');
+};
+$('b-quit').onclick = async () => {
+  if (!confirm('退出控制端？弹幕窗和采集会一起关掉。')) return;
+  await post('/api/quit');
+  toast('已退出，这个网页可以关了');
+  clearInterval(window._timer);
+};
+
+refresh();
+window._timer = setInterval(refresh, 1000);
+</script>
+</body>
+</html>

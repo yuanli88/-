@@ -2,22 +2,29 @@
 'use strict';
 
 /*
-  server.js - 弹幕采集端
+  server.js - 弹幕采集端 + 控制中心
 
-  职责只有一件：通过 Edge 调试通道读直播间弹幕，把结果落到 runtime/ 里。
-  弹幕窗（danmaku.ps1）读这两个文件，两个进程之间不直接通信。
+  两个身份：
 
-    runtime/state.json    整体状态，每秒覆盖写
-    runtime/danmaku.jsonl 新弹幕，只追加
+  1. 采集端：通过 Edge 调试通道读直播间弹幕，把结果落到 runtime/ 里。
+     弹幕窗（danmaku.ps1）读这两个文件，两个进程之间不直接通信。
+
+       runtime/state.json    整体状态，每秒覆盖写
+       runtime/danmaku.jsonl 新弹幕，只追加
+
+  2. 控制中心：在 127.0.0.1:8787 挂一个网页，按钮控制 开浏览器 / 开始抓 / 开弹幕窗。
 
   用法：
-    node app/server.js                自动接管/启动浏览器，抓当前直播间
-    node app/server.js --port 9222    指定调试端口
+    node app/server.js               只跑采集端（老用法，启动即开始抓）
+    node app/server.js --ui          连控制中心一起跑（双击 控制中心.bat 走这条）
+    node app/server.js --port 9222   指定调试端口
+    node app/server.js --ui-port 8787  指定控制台端口
     node app/server.js --keep-danmaku 不隐藏网页弹幕（默认会隐藏）
 */
 
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
+const http = require('http');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
@@ -35,7 +42,19 @@ const opt = (n, d) => {
 
 const PORT = Number(opt('port', 9222));
 const PROFILE = path.join(ROOT, 'edge-profile-' + PORT);
+const UI = flag('ui');
+const UI_PORT = Number(opt('ui-port', 8787));
 const KEEP_PAGE_DANMAKU = flag('keep-danmaku');
+
+// 控制台要显示日志，把输出的最后几百行留一份
+const ring = [];
+const rawLog = console.log.bind(console);
+console.log = (...a) => {
+  const s = a.join(' ');
+  ring.push(s);
+  if (ring.length > 300) ring.shift();
+  rawLog(...a);
+};
 
 const BROWSERS = [
   'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
@@ -215,6 +234,61 @@ const state = {
   note: '',
 };
 
+// 控制中心：没点「获取弹幕」之前不读，只保持接入
+let active = !UI;
+
+// ---------- 弹幕窗的起停 ----------
+// 由控制中心拉起，进程句柄留在这里，点「停止」时按 pid 整棵树杀掉
+let overlay = null;
+
+const PS_EXE = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+
+function startOverlay(extraArgs) {
+  if (overlay) return { ok: true, note: '已经在跑了' };
+  const script = path.join(ROOT, 'app', 'danmaku.ps1');
+  if (!fs.existsSync(script)) return { ok: false, note: '找不到 app\\danmaku.ps1' };
+  const argv = ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', script].concat(extraArgs || []);
+  const p = spawn(PS_EXE, argv, { windowsHide: false });
+  overlay = p;
+
+  // 把弹幕窗的输出接进日志，它要是启动失败，这里能看到原因
+  const tail = (buf) => {
+    const s = String(buf).trim();
+    if (s) s.split(/\r?\n/).forEach((l) => console.log('[弹幕窗] ' + l.slice(0, 200)));
+  };
+  if (p.stdout) p.stdout.on('data', tail);
+  if (p.stderr) p.stderr.on('data', tail);
+
+  p.on('exit', (code) => {
+    if (overlay === p) overlay = null;
+    // 我们自己杀的（点「关闭弹幕窗」）不算异常
+    if (p.__stopping) return;
+    if (code && code !== 0) {
+      console.log(`弹幕窗异常退出（代码 ${code}）。排查：在命令行里跑 powershell -NoProfile -STA -File app\\danmaku.ps1 -Demo，看它报什么`);
+    } else {
+      console.log('弹幕窗已关闭');
+    }
+  });
+  p.on('error', (e) => {
+    overlay = null;
+    console.log(`弹幕窗起不来：${e.message}`);
+  });
+  console.log('弹幕窗已启动');
+  return { ok: true, note: '已启动' };
+}
+
+function stopOverlay() {
+  if (!overlay) return { ok: true, note: '本来就没在跑' };
+  const pid = overlay.pid;
+  overlay.__stopping = true;
+  overlay = null;
+  try {
+    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' });
+  } catch {}
+  console.log('弹幕窗已停止');
+  return { ok: true, note: '已停止' };
+}
+
 function writeState() {
   state.updated = now();
   state.danmakuTotal = stats.total;
@@ -316,7 +390,7 @@ async function loop() {
         }
       }
 
-      if (conn && conn.alive) {
+      if (conn && conn.alive && active) {
         const r = await ev(conn, readExpr(SEL));
 
         if (r) {
@@ -352,6 +426,11 @@ async function loop() {
       if (conn) conn.close();
     }
 
+    if (!active) {
+      state.phase = 'idle';
+      state.note = '等你在控制中心点「开始抓弹幕」';
+    }
+
     rateWindow = rateWindow.filter((t) => now() - t < 10000);
     stats.rate = rateWindow.length;
 
@@ -364,6 +443,84 @@ async function loop() {
   }
 }
 
+// ---------- 控制中心：本地网页 ----------
+
+const UI_HTML = path.join(__dirname, 'control.html');
+
+function json(res, code, obj) {
+  const body = JSON.stringify(obj);
+  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(body);
+}
+
+async function snapshot() {
+  return {
+    state,
+    active,
+    overlay: !!overlay,
+    overlayPid: overlay ? overlay.pid : 0,
+    browser: await hasDebug(),
+    log: ring.slice(-120),
+    uptime: Math.round((now() - stats.startedAt) / 1000),
+  };
+}
+
+function startUi() {
+  const server = http.createServer(async (req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1');
+    const p = u.pathname;
+
+    try {
+      if (req.method === 'GET' && (p === '/' || p === '/index.html')) {
+        const html = fs.readFileSync(UI_HTML, 'utf8');
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+        return res.end(html);
+      }
+
+      if (req.method === 'GET' && p === '/api/state') return json(res, 200, await snapshot());
+
+      if (req.method === 'POST') {
+        if (p === '/api/open-browser') {
+          if (await hasDebug()) return json(res, 200, { ok: true, note: '浏览器已经开着，直接在那边挑直播间' });
+          launchBrowser();
+          const up = await waitDebug(20000);
+          return json(res, 200, { ok: up, note: up ? '浏览器已打开' : '浏览器调试端口没起来，看日志' });
+        }
+        if (p === '/api/start') {
+          active = true;
+          console.log('开始抓弹幕');
+          return json(res, 200, { ok: true, note: '开始抓取' });
+        }
+        if (p === '/api/stop') {
+          active = false;
+          console.log('停止抓弹幕');
+          return json(res, 200, { ok: true, note: '已停止抓取' });
+        }
+        if (p === '/api/overlay/start') return json(res, 200, startOverlay());
+        if (p === '/api/overlay/stop') return json(res, 200, stopOverlay());
+        if (p === '/api/quit') {
+          stopOverlay();
+          json(res, 200, { ok: true, note: '已退出' });
+          setTimeout(() => process.exit(0), 300);
+          return;
+        }
+      }
+
+      json(res, 404, { ok: false, note: '没有这个接口' });
+    } catch (e) {
+      json(res, 500, { ok: false, note: String(e.message || e) });
+    }
+  });
+
+  server.on('error', (e) => {
+    console.log(`控制台端口 ${UI_PORT} 起不来：${e.message}`);
+  });
+
+  server.listen(UI_PORT, '127.0.0.1', () => {
+    console.log(`控制中心：http://127.0.0.1:${UI_PORT}`);
+  });
+}
+
 async function main() {
   fs.mkdirSync(RUNTIME, { recursive: true });
   try { fs.writeFileSync(FEED_FILE, '', 'utf8'); } catch {}
@@ -372,6 +529,17 @@ async function main() {
   console.log(`输出：${STATE_FILE}`);
   console.log(`      ${FEED_FILE}`);
   console.log('');
+
+  if (UI) {
+    startUi();
+    state.phase = 'idle';
+    state.note = '等你在控制中心点「打开抖音」';
+    writeState();
+    console.log('控制中心模式：先在网页里点按钮');
+    console.log('');
+    await loop();
+    return;
+  }
 
   if (!(await hasDebug())) {
     console.log('调试端口没开，启动浏览器（复用 dyget 的配置目录，登录态还在）');
