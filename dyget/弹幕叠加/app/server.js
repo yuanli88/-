@@ -329,7 +329,18 @@ function appendFeed(line) {
 
 const recent = new Map();
 
-function parse(raw) {
+// 系统消息和互动提示一律丢掉：进场、点赞、送礼、关注、加粉丝团。
+// 这些刷得比人说话还快（一场直播里进场能占一多半），留在画面上只会盖住真内容。
+const SYS_PATTERNS = [
+  /等\s*\d+\s*人?\s*来了/,                    // 小明等 5 人来了
+  /(为主播)?点赞了|点赞了主播|点了赞/,           // 为主播点赞了
+  /送出了|赠送了|送出|打赏/,                   // 送出了小心心
+  /关注了主播|关注了你|加入了粉丝团/,             // 关注了主播
+  /升级为|粉丝团灯牌|来到直播间|点亮了?灯牌/,     // 升级为 X 级粉丝
+];
+
+// 用户名单独存着（画面上不显示），文字剥掉前缀后返回；返回 null 表示这条不要
+function clean(raw) {
   let user = '';
   let text = raw;
   const i = raw.search(/[：:]/);
@@ -337,12 +348,19 @@ function parse(raw) {
     user = raw.slice(0, i).trim();
     text = raw.slice(i + 1).trim();
   }
-  let kind = 'chat';
-  if (/送出了|赠送了|送出|打赏/.test(text)) kind = 'gift';
-  else if (/为主播点赞了/.test(text)) kind = 'like';
-  else if (/来了\s*$/.test(text) || /来了$/.test(raw)) kind = 'enter';
-  else if (/关注了主播/.test(text)) kind = 'follow';
-  return { user, text, kind };
+  // 用户名后面有时还挂着一层（表情名、等级标签），再剥一次
+  text = text.replace(/^[：:\s]+/, '');
+
+  // 同一句话被一群人刷时，抖音会合并成「小明等 57 人在说 内容」，只留内容
+  text = text.replace(/^.{1,24}?等\s*\d+\s*人?\s*在[说看]\s*/, '');
+
+  if (!text) return null;
+
+  // 进场提示没有冒号，形如「小明来了」「小明 来了」。带冒号的「XX：我来了」是真说话，别误杀
+  if (i <= 0 && /来了\s*$/.test(raw)) return null;
+  if (SYS_PATTERNS.some((re) => re.test(raw))) return null;
+  if (/^欢迎来到直播间|抖音严禁未成年人/.test(text)) return null; // 系统公告，又长又重复
+  return { user, text };
 }
 
 function push(raw) {
@@ -354,13 +372,12 @@ function push(raw) {
     const cutoff = now() - 60000;
     for (const [k, v] of recent) if (v < cutoff) recent.delete(k);
   }
-  const p = parse(raw);
-  if (!p.text.trim()) return; // 只有表情或空内容，画出来是一行空字
-  if (/^欢迎来到直播间/.test(p.text) || /抖音严禁未成年人直播/.test(p.text)) return; // 系统公告，太长且每条都一样
+  const p = clean(raw);
+  if (!p) return;
   stats.seq += 1;
   stats.total += 1;
   rateWindow.push(now());
-  appendFeed({ id: stats.seq, ts: now(), u: p.user, t: p.text, k: p.kind });
+  appendFeed({ id: stats.seq, ts: now(), u: p.user, t: p.text, k: 'chat' });
 }
 
 // ---------- 主循环 ----------
@@ -628,6 +645,37 @@ async function main() {
 
 process.on('SIGINT', () => process.exit(0));
 process.on('SIGTERM', () => process.exit(0));
+
+// 过滤规则自检：node app/server.js --selftest
+if (flag('selftest')) {
+  const samples = [
+    '小林：这波操作可以',
+    '阿杰：666',
+    '橙子：好',
+    '橙子等5人来了',
+    '夜行 来了',
+    '啊这来了',
+    '小明：为主播点赞了',
+    '老王：送出了小心心',
+    '糖糖：赠送了玫瑰',
+    'K：关注了主播',
+    '一一：加入了粉丝团',
+    '二二：升级为 10 级粉丝',
+    '欢迎来到直播间，抖音严禁未成年人直播',
+    '小林：我来了',
+    '小林：3：2 赢了',
+    '泽小屿等57人在说 点关注+新赛季刀皮十连发5',
+    '泽小屿等57人在说  666',
+  ];
+  let kept = 0;
+  for (const s of samples) {
+    const p = clean(s);
+    if (p) kept += 1;
+    console.log((p ? '保留  ' : '丢弃  ') + s + (p ? '   →   ' + p.text : ''));
+  }
+  console.log(`\n共 ${samples.length} 条，保留 ${kept} 条，丢弃 ${samples.length - kept} 条`);
+  process.exit(0);
+}
 
 main().catch((e) => {
   console.error('出错了：' + e.message);

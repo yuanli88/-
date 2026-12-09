@@ -86,10 +86,7 @@ $shadow.BlurRadius = 7
 $shadow.ShadowDepth = 0
 $shadow.Opacity = 0.95
 
-$brushUser = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromRgb(126, 226, 255))
 $brushText = [System.Windows.Media.Brushes]::White
-$brushGift = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromRgb(255, 208, 112))
-$brushEnter = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromRgb(190, 190, 200))
 
 $items = New-Object System.Collections.ArrayList
 
@@ -142,22 +139,11 @@ function Add-Bubble {
   $cache.EnableClearType = $false
   $tb.CacheMode = $cache
 
-  $bText = $brushText
-  if ($kind -eq 'gift') { $bText = $brushGift }
-  elseif ($kind -eq 'enter') { $bText = $brushEnter }
-  elseif ($kind -eq 'like') { $bText = $brushEnter }
-
-  if ($user) {
-    $r1 = New-Object System.Windows.Documents.Run($user)
-    $r1.Foreground = $brushUser
-    [void]$tb.Inlines.Add($r1)
-    $r2 = New-Object System.Windows.Documents.Run('：')
-    $r2.Foreground = $bText
-    [void]$tb.Inlines.Add($r2)
-  }
-  $r3 = New-Object System.Windows.Documents.Run($text)
-  $r3.Foreground = $bText
-  [void]$tb.Inlines.Add($r3)
+  # 只画说的内容。用户名在上游就已经剥掉（server.js 只把文字放进 t），
+  # 这里传进来的 $user 留着不用，画面上不显示"某某："这类前缀。
+  $r = New-Object System.Windows.Documents.Run($text)
+  $r.Foreground = $brushText
+  [void]$tb.Inlines.Add($r)
 
   # 上轨之前量一下宽度：轨道让位、出屏删除都要用
   $tb.Measure((New-Object System.Windows.Size -ArgumentList ([double]::PositiveInfinity), ([double]::PositiveInfinity)))
@@ -190,17 +176,6 @@ function Add-Bubble {
     $items.RemoveAt(0)
   }
   return $true
-}
-
-function Add-Raw([string]$raw) {
-  $u = ''
-  $t = $raw
-  $i = $raw.IndexOfAny([char[]]@([char]0xFF1A, [char]0x3A))
-  if ($i -gt 0) {
-    $u = $raw.Substring(0, $i).Trim()
-    $t = $raw.Substring($i + 1).Trim()
-  }
-  Add-Bubble -user $u -text $t -kind 'chat'
 }
 
 # ---------- 读数据 ----------
