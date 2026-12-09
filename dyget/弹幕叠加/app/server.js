@@ -213,7 +213,7 @@ const hideExpr = `(() => {
 
 // ---------- 状态 ----------
 
-const stats = { total: 0, seq: 0, rate: 0, startedAt: now() };
+const stats = { total: 0, seq: 0, rate: 0, blocked: 0, startedAt: now() };
 let rateWindow = [];
 
 const state = {
@@ -229,6 +229,7 @@ const state = {
   visibility: '',
   danmakuTotal: 0,
   rate: 0,
+  blocked: 0,
   hidden: !KEEP_PAGE_DANMAKU,
   updated: 0,
   note: '',
@@ -255,6 +256,58 @@ function saveCfg() {
     fs.mkdirSync(RUNTIME, { recursive: true });
     fs.writeFileSync(CFG_FILE, JSON.stringify(overlayCfg, null, 2), 'utf8');
   } catch {}
+}
+
+// 用户自己加的关键词过滤。只存用户加的，程序内置的进场/点赞/送礼规则不进这张表，
+// 控制中心也只显示这张表，免得看的人以为内置规则也能删。
+const FILTER_FILE = path.join(RUNTIME, 'keyword-filter.json');
+const MAX_KEYWORDS = 50;
+let keywords = []; // [{ k: '关键词', hits: 0, last: '最近命中到的那句话', lastAt: 0 }]
+
+try {
+  const saved = JSON.parse(fs.readFileSync(FILTER_FILE, 'utf8'));
+  if (Array.isArray(saved)) {
+    keywords = saved
+      .map((x) => (typeof x === 'string' ? { k: x } : x))
+      .filter((x) => x && typeof x.k === 'string' && x.k.trim())
+      .slice(0, MAX_KEYWORDS)
+      .map((x) => ({
+        k: x.k.trim(),
+        hits: Number.isFinite(x.hits) ? x.hits : 0,
+        last: typeof x.last === 'string' ? x.last : '',
+        lastAt: Number.isFinite(x.lastAt) ? x.lastAt : 0,
+      }));
+  }
+} catch {}
+
+function saveFilter() {
+  try {
+    fs.mkdirSync(RUNTIME, { recursive: true });
+    fs.writeFileSync(FILTER_FILE, JSON.stringify(keywords, null, 2), 'utf8');
+  } catch {}
+}
+
+// 命中就记一次，同时留着最后一句话，方便用户确认关键词写对了没有
+// 热门词一秒能命中好几次，落盘节流到 1 秒一次，别把磁盘写满
+let lastFilterSave = 0;
+function hitKeyword(kw, text) {
+  kw.hits += 1;
+  kw.last = text.slice(0, 60);
+  kw.lastAt = now();
+  if (kw.hits === 1) console.log(`关键词「${kw.k}」首次命中，已过滤：${kw.last}`);
+  if (now() - lastFilterSave > 1000) {
+    lastFilterSave = now();
+    saveFilter();
+  }
+}
+
+function matchKeyword(text) {
+  if (!keywords.length || !text) return null;
+  const low = text.toLowerCase();
+  for (const kw of keywords) {
+    if (low.includes(kw.k.toLowerCase())) return kw;
+  }
+  return null;
 }
 
 const PS_EXE = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
@@ -312,6 +365,7 @@ function writeState() {
   state.updated = now();
   state.danmakuTotal = stats.total;
   state.rate = stats.rate;
+  state.blocked = stats.blocked;
   try {
     fs.mkdirSync(RUNTIME, { recursive: true });
     fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 2), 'utf8');
@@ -374,6 +428,12 @@ function push(raw) {
   }
   const p = clean(raw);
   if (!p) return;
+  const kw = matchKeyword(p.text);
+  if (kw) {
+    stats.blocked += 1;
+    hitKeyword(kw, p.text);
+    return;
+  }
   stats.seq += 1;
   stats.total += 1;
   rateWindow.push(now());
@@ -510,6 +570,7 @@ async function snapshot() {
     overlayPid: overlay ? overlay.pid : 0,
     browser: await hasDebug(),
     overlayCfg,
+    filter: { keywords, blocked: stats.blocked },
     log: ring.slice(-120),
     uptime: Math.round((now() - stats.startedAt) / 1000),
   };
@@ -565,6 +626,38 @@ function startUi() {
             return json(res, 200, { ok: true, note: '已应用，弹幕窗重启了', cfg: overlayCfg });
           }
           return json(res, 200, { ok: true, note: changed ? '已保存，开弹幕窗时生效' : '没有变化', cfg: overlayCfg });
+        }
+        if (p === '/api/filter/add') {
+          const body = await readBody(req);
+          const k = String(body.keyword || '').replace(/\s+/g, ' ').trim();
+          if (!k) return json(res, 200, { ok: false, note: '关键词是空的' });
+          if (k.length > 30) return json(res, 200, { ok: false, note: '关键词最多 30 个字' });
+          if (keywords.some((x) => x.k.toLowerCase() === k.toLowerCase())) {
+            return json(res, 200, { ok: false, note: `「${k}」已经在里面了` });
+          }
+          if (keywords.length >= MAX_KEYWORDS) {
+            return json(res, 200, { ok: false, note: `最多 ${MAX_KEYWORDS} 个关键词` });
+          }
+          keywords.push({ k, hits: 0, last: '', lastAt: 0 });
+          saveFilter();
+          console.log(`加了过滤关键词：${k}`);
+          return json(res, 200, { ok: true, note: `已加「${k}」`, keywords });
+        }
+        if (p === '/api/filter/remove') {
+          const body = await readBody(req);
+          const k = String(body.keyword || '').trim();
+          const before = keywords.length;
+          keywords = keywords.filter((x) => x.k !== k);
+          saveFilter();
+          const gone = before !== keywords.length;
+          if (gone) console.log(`删了过滤关键词：${k}`);
+          return json(res, 200, { ok: gone, note: gone ? `已删「${k}」` : '没这个关键词', keywords });
+        }
+        if (p === '/api/filter/clear') {
+          keywords = [];
+          saveFilter();
+          console.log('清空了过滤关键词');
+          return json(res, 200, { ok: true, note: '已清空', keywords });
         }
         if (p === '/api/overlay/start') return json(res, 200, startOverlay());
         if (p === '/api/overlay/stop') return json(res, 200, stopOverlay());
@@ -668,12 +761,17 @@ if (flag('selftest')) {
     '泽小屿等57人在说  666',
   ];
   let kept = 0;
+  let kwHit = 0;
   for (const s of samples) {
     const p = clean(s);
     if (p) kept += 1;
-    console.log((p ? '保留  ' : '丢弃  ') + s + (p ? '   →   ' + p.text : ''));
+    const kw = p ? matchKeyword(p.text) : null;
+    if (kw) kwHit += 1;
+    console.log((p ? '保留  ' : '丢弃  ') + s + (p ? '   →   ' + p.text : '') + (kw ? `   [关键词「${kw.k}」会拦掉]` : ''));
   }
   console.log(`\n共 ${samples.length} 条，保留 ${kept} 条，丢弃 ${samples.length - kept} 条`);
+  console.log(`自定义关键词 ${keywords.length} 个${keywords.length ? '：' + keywords.map((x) => x.k).join('、') : ''}`);
+  if (keywords.length) console.log(`上面样例里会被关键词再拦掉 ${kwHit} 条`);
   process.exit(0);
 }
 

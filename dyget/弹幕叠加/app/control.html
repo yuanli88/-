@@ -60,6 +60,30 @@
   .num{color:var(--cyan); font-variant-numeric:tabular-nums; width:30px; font-size:15px}
   .tip{color:var(--dim); font-size:12px}
 
+  input[type=text]{
+    flex:1; max-width:320px; font:inherit; color:var(--text);
+    background:#0e1116; border:1px solid var(--line); border-radius:8px;
+    padding:9px 12px; outline:none; transition:border-color .15s;
+  }
+  input[type=text]:focus{border-color:#255b5a}
+  input[type=text]::placeholder{color:#5b6573}
+
+  .kwlist{display:flex; flex-direction:column; gap:8px; margin-top:12px}
+  .kw{
+    display:flex; align-items:center; gap:10px;
+    background:#0e1116; border:1px solid var(--line); border-radius:8px; padding:8px 8px 8px 12px;
+  }
+  .kw .name{font-weight:600; max-width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .kw .cnt{font-size:12px; color:var(--dim); font-variant-numeric:tabular-nums; flex:none}
+  .kw .cnt.hit{color:var(--cyan)}
+  .kw .last{flex:1; min-width:0; font-size:12px; color:var(--dim); overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .kw .del{
+    flex:none; background:transparent; border:0; color:var(--dim); font:inherit; font-size:16px;
+    line-height:1; padding:2px 8px; border-radius:6px; cursor:pointer;
+  }
+  .kw .del:hover{color:var(--pink); background:#1e1216}
+  .kf-empty{color:var(--dim); font-size:12px; margin-top:12px}
+
   section{background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px 18px}
   .grid{display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:14px 18px}
   .cell .k{color:var(--dim); font-size:12px; margin-bottom:5px}
@@ -130,6 +154,16 @@
     </div>
   </section>
 
+  <section class="kf">
+    <div class="row">
+      <span class="k">关键词</span>
+      <input type="text" id="kw" maxlength="30" placeholder="含这个词的弹幕不显示，回车添加">
+      <button id="kw-add" class="chip">添加</button>
+      <span class="tip" id="kf-sum">还没加关键词</span>
+    </div>
+    <div class="kwlist" id="kwlist"></div>
+  </section>
+
   <section class="logs">
     <h2>日志</h2>
     <pre id="log"></pre>
@@ -196,6 +230,8 @@ function paint(s){
     }
   }
 
+  renderFilter(s.filter);
+
   const bStart = $('b-start'), bOverlay = $('b-overlay');
   bStart.textContent = s.active ? '停止抓弹幕' : '开始抓弹幕';
   bStart.className = s.active ? '' : 'primary';
@@ -208,6 +244,71 @@ function paint(s){
   box.textContent = lines.join('\n');
   if (atBottom) box.scrollTop = box.scrollHeight;
 }
+
+// 关键词列表：只渲染用户自己加的，内置的进场/点赞/送礼规则不放这里
+let kwSig = '';
+function renderFilter(f){
+  const list = (f && f.keywords) || [];
+  const blocked = (f && f.blocked) || 0;
+  const sig = blocked + '|' + list.map((x) => x.k + ':' + x.hits + ':' + x.last).join('|');
+  if (sig === kwSig) return;
+  kwSig = sig;
+
+  $('kf-sum').textContent = list.length ? `已按你的关键词过滤 ${blocked} 条` : '还没加关键词';
+
+  const box = $('kwlist');
+  box.textContent = '';
+  if (!list.length) {
+    const d = document.createElement('div');
+    d.className = 'kf-empty';
+    d.textContent = '上面输入一个词，含这个词的弹幕就不会出现在画面上。';
+    box.appendChild(d);
+    return;
+  }
+
+  for (const kw of list) {
+    const row = document.createElement('div');
+    row.className = 'kw';
+
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = kw.k;
+
+    const cnt = document.createElement('span');
+    cnt.className = 'cnt' + (kw.hits ? ' hit' : '');
+    cnt.textContent = kw.hits ? `命中 ${kw.hits}` : '还没命中';
+
+    const last = document.createElement('span');
+    last.className = 'last';
+    last.textContent = kw.last ? '最近过滤：' + kw.last : '';
+    last.title = kw.last || '';
+
+    const del = document.createElement('button');
+    del.className = 'del';
+    del.textContent = '×';
+    del.title = '删掉这个关键词';
+    del.dataset.kw = kw.k;
+
+    row.append(name, cnt, last, del);
+    box.appendChild(row);
+  }
+}
+
+$('kwlist').onclick = (e) => {
+  const b = e.target.closest('button.del');
+  if (b) post('/api/filter/remove', { keyword: b.dataset.kw });
+};
+
+async function addKeyword(){
+  const el = $('kw');
+  const k = el.value.trim();
+  if (!k) return;
+  await post('/api/filter/add', { keyword: k });
+  el.value = '';
+  el.focus();
+}
+$('kw-add').onclick = addKeyword;
+$('kw').onkeydown = (e) => { if (e.key === 'Enter') addKeyword(); };
 
 async function refresh(){
   try{
