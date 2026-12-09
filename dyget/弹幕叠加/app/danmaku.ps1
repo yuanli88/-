@@ -6,6 +6,8 @@
   [int]$Margin = 48,
   [ValidateSet('full', 'half', 'quarter')][string]$Region = 'full',
   [switch]$Status,
+  [switch]$Stats,
+  [int]$DemoInterval = 900,
   [switch]$Demo
 )
 
@@ -53,10 +55,19 @@ $win.ShowInTaskbar = $false
 $win.ShowActivated = $false
 $win.ResizeMode = 'NoResize'
 $win.WindowStartupLocation = 'Manual'
+
+# 窗口只覆盖要出弹幕的那一块。全屏透明窗口在 WPF 里走软件渲染，
+# 每帧重画的面积越小越顺：四分之一屏时面积只有全屏的 1/4。
+$scrW = [System.Windows.SystemParameters]::PrimaryScreenWidth
+$scrH = [System.Windows.SystemParameters]::PrimaryScreenHeight
+$winTop = 0
+if ($Region -eq 'half') { $winTop = [int]($scrH * 0.5) }
+elseif ($Region -eq 'quarter') { $winTop = [int]($scrH * 0.75) }
+
 $win.Left = 0
-$win.Top = 0
-$win.Width = [System.Windows.SystemParameters]::PrimaryScreenWidth
-$win.Height = [System.Windows.SystemParameters]::PrimaryScreenHeight
+$win.Top = $winTop
+$win.Width = $scrW
+$win.Height = $scrH - $winTop
 $win.Opacity = $Opacity
 
 $canvas = New-Object System.Windows.Controls.Canvas
@@ -87,11 +98,7 @@ $items = New-Object System.Collections.ArrayList
 # 区域：整块屏竖向切，只有下半部分出弹幕时，主播脸不被挡。
 #   full    整屏      half    下 1/2      quarter  下 1/4
 $laneH = $lineH
-$regionTop = 0
-if ($Region -eq 'half') { $regionTop = $win.Height * 0.5 }
-elseif ($Region -eq 'quarter') { $regionTop = $win.Height * 0.75 }
-$regionH = $win.Height - $regionTop
-$laneCount = [Math]::Max(1, [Math]::Floor(($regionH - $Margin) / $laneH))
+$laneCount = [Math]::Max(1, [Math]::Floor(($win.Height - $Margin) / $laneH))
 $laneGap = 48
 $laneLast = New-Object object[] $laneCount
 $maxBubble = [Math]::Min($maxW, $win.Width * 0.62)
@@ -106,6 +113,12 @@ function Add-Bubble {
   $tb.MaxWidth = $maxBubble
   $tb.TextTrimming = 'CharacterEllipsis'
   $tb.Effect = $shadow
+
+  # 把文字连同投影烘焙成一张位图，之后平移只是搬这张图，不用每帧重算阴影。
+  # 透明底上不能用 ClearType，会出彩边。
+  $cache = New-Object System.Windows.Media.BitmapCache
+  $cache.EnableClearType = $false
+  $tb.CacheMode = $cache
 
   $bText = $brushText
   if ($kind -eq 'gift') { $bText = $brushGift }
@@ -147,13 +160,18 @@ function Add-Bubble {
     }
   }
 
+  # 用 TranslateTransform 平移，不走 Canvas.Left：
+  # 改附加属性会触发布局计算，改 transform 只重新合成，每帧成本低得多
   $x = [double]$win.Width
-  $y = $regionTop + $Margin + $lane * $laneH
-  [System.Windows.Controls.Canvas]::SetLeft($tb, $x)
+  $y = $Margin + $lane * $laneH
+
+  $tt = New-Object System.Windows.Media.TranslateTransform($x, 0)
+  $tb.RenderTransform = $tt
+  [System.Windows.Controls.Canvas]::SetLeft($tb, 0)
   [System.Windows.Controls.Canvas]::SetTop($tb, $y)
   [void]$canvas.Children.Add($tb)
 
-  $it = [pscustomobject]@{ El = $tb; X = $x; Y = $y; W = $w; Lane = $lane }
+  $it = [pscustomobject]@{ El = $tb; X = $x; Y = $y; W = $w; Lane = $lane; Tr = $tt }
   $laneLast[$lane] = $it
   [void]$items.Add($it)
 
@@ -212,6 +230,7 @@ function Read-Feed {
 
 $sw = [Diagnostics.Stopwatch]::StartNew()
 $lastAnimate = 0.0
+$script:frames = 0
 
 function Ontick {
   $nowMs = $sw.Elapsed.TotalMilliseconds
@@ -227,9 +246,10 @@ function Ontick {
       $canvas.Children.Remove($it.El)
       $items.RemoveAt($i)
     } else {
-      [System.Windows.Controls.Canvas]::SetLeft($it.El, $it.X)
+      $it.Tr.X = $it.X
     }
   }
+  $script:frames++
 }
 $script:lastAnimate = 0.0
 
@@ -252,7 +272,7 @@ $poll.Add_Tick({
 })
 
 $anim = New-Object System.Windows.Threading.DispatcherTimer
-$anim.Interval = [TimeSpan]::FromMilliseconds(16)
+$anim.Interval = [TimeSpan]::FromMilliseconds(8)
 $anim.Add_Tick({ Ontick })
 
 $rePin = New-Object System.Windows.Threading.DispatcherTimer
@@ -263,7 +283,7 @@ $rePin.Add_Tick({
 })
 
 $demoTimer = New-Object System.Windows.Threading.DispatcherTimer
-$demoTimer.Interval = [TimeSpan]::FromMilliseconds(900)
+$demoTimer.Interval = [TimeSpan]::FromMilliseconds($DemoInterval)
 $demoTimer.Add_Tick({
   $names = @('小林', '阿杰', '橙子', '夜行', 'K', '小明', '老王', '糖糖')
   $words = @('这波操作可以', '主播今天状态不错', '钻石点点点', '这个地图我熟', '下班了明天见', '666', '刚来，讲到哪了')
@@ -273,6 +293,23 @@ $demoTimer.Add_Tick({
 })
 
 if ($Demo) { $demoTimer.Start() }
+
+# -Stats：每 3 秒往 stdout 打一次实际渲染帧率和屏上条数，用来验证改动的效果
+if ($Stats) {
+  $fpsTimer = New-Object System.Windows.Threading.DispatcherTimer
+  $fpsTimer.Interval = [TimeSpan]::FromSeconds(3)
+  $fpsTimer.Add_Tick({
+    $f = $script:frames
+    $script:frames = 0
+    $line = ("fps={0:N1}  onscreen={1}" -f ($f / 3.0), $items.Count)
+    [Console]::WriteLine($line)
+    try {
+      $logPath = Join-Path $root 'runtime\fps.txt'
+      [IO.File]::AppendAllText($logPath, $line + "`r`n")
+    } catch {}
+  })
+  $fpsTimer.Start()
+}
 
 # ---------- 穿透与热键 ----------
 
@@ -294,6 +331,12 @@ $win.Add_SourceInitialized({
 
   # Ctrl+Alt+D 退出
   [void][DW]::RegisterHotKey($h, 1, 0x0001 -bor 0x0002, 0x44)
+
+  if ($Stats) {
+    $msg = "win={0},{1} {2}x{3}" -f $win.Left, $win.Top, $win.Width, $win.Height
+    [Console]::WriteLine($msg)
+    try { [IO.File]::AppendAllText((Join-Path $root 'runtime\fps.txt'), $msg + "`r`n") } catch {}
+  }
 })
 
 $win.Add_Closed({
