@@ -4,6 +4,7 @@
   [int]$MaxItems = 26,
   [double]$Opacity = 0.95,
   [int]$Margin = 48,
+  [ValidateSet('full', 'half', 'quarter')][string]$Region = 'full',
   [switch]$Status,
   [switch]$Demo
 )
@@ -82,8 +83,15 @@ $items = New-Object System.Collections.ArrayList
 
 # 弹幕轨道：一条弹幕占一行，从右边缘往左走。新弹幕上轨前先看那条轨道让没让开，
 # 让开了才放进去，避免后一条追尾前一条糊成一团。
+#
+# 区域：整块屏竖向切，只有下半部分出弹幕时，主播脸不被挡。
+#   full    整屏      half    下 1/2      quarter  下 1/4
 $laneH = $lineH
-$laneCount = [Math]::Max(1, [Math]::Floor(($win.Height - 2 * $Margin) / $laneH))
+$regionTop = 0
+if ($Region -eq 'half') { $regionTop = $win.Height * 0.5 }
+elseif ($Region -eq 'quarter') { $regionTop = $win.Height * 0.75 }
+$regionH = $win.Height - $regionTop
+$laneCount = [Math]::Max(1, [Math]::Floor(($regionH - $Margin) / $laneH))
 $laneGap = 48
 $laneLast = New-Object object[] $laneCount
 $maxBubble = [Math]::Min($maxW, $win.Width * 0.62)
@@ -140,7 +148,7 @@ function Add-Bubble {
   }
 
   $x = [double]$win.Width
-  $y = $Margin + $lane * $laneH
+  $y = $regionTop + $Margin + $lane * $laneH
   [System.Windows.Controls.Canvas]::SetLeft($tb, $x)
   [System.Windows.Controls.Canvas]::SetTop($tb, $y)
   [void]$canvas.Children.Add($tb)

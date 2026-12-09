@@ -241,13 +241,32 @@ let active = !UI;
 // 由控制中心拉起，进程句柄留在这里，点「停止」时按 pid 整棵树杀掉
 let overlay = null;
 
+// 弹幕窗的显示参数：区域 + 字号。改了要重启弹幕窗才生效，存在 runtime 里下次接着用
+const CFG_FILE = path.join(RUNTIME, 'overlay-config.json');
+const overlayCfg = { region: 'full', fontSize: 30 };
+try {
+  const saved = JSON.parse(fs.readFileSync(CFG_FILE, 'utf8'));
+  if (['full', 'half', 'quarter'].includes(saved.region)) overlayCfg.region = saved.region;
+  if (Number.isFinite(saved.fontSize)) overlayCfg.fontSize = saved.fontSize;
+} catch {}
+
+function saveCfg() {
+  try {
+    fs.mkdirSync(RUNTIME, { recursive: true });
+    fs.writeFileSync(CFG_FILE, JSON.stringify(overlayCfg, null, 2), 'utf8');
+  } catch {}
+}
+
 const PS_EXE = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 
 function startOverlay(extraArgs) {
   if (overlay) return { ok: true, note: '已经在跑了' };
   const script = path.join(ROOT, 'app', 'danmaku.ps1');
   if (!fs.existsSync(script)) return { ok: false, note: '找不到 app\\danmaku.ps1' };
-  const argv = ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', script].concat(extraArgs || []);
+  const argv = ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', script,
+    '-Region', overlayCfg.region,
+    '-FontSize', String(overlayCfg.fontSize),
+  ].concat(extraArgs || []);
   const p = spawn(PS_EXE, argv, { windowsHide: false });
   overlay = p;
 
@@ -453,6 +472,19 @@ function json(res, code, obj) {
   res.end(body);
 }
 
+function readBody(req) {
+  return new Promise((resolve) => {
+    let s = '';
+    req.on('data', (c) => {
+      s += c;
+      if (s.length > 4096) req.destroy();
+    });
+    req.on('end', () => {
+      try { resolve(JSON.parse(s || '{}')); } catch { resolve({}); }
+    });
+  });
+}
+
 async function snapshot() {
   return {
     state,
@@ -460,6 +492,7 @@ async function snapshot() {
     overlay: !!overlay,
     overlayPid: overlay ? overlay.pid : 0,
     browser: await hasDebug(),
+    overlayCfg,
     log: ring.slice(-120),
     uptime: Math.round((now() - stats.startedAt) / 1000),
   };
@@ -495,6 +528,26 @@ function startUi() {
           active = false;
           console.log('停止抓弹幕');
           return json(res, 200, { ok: true, note: '已停止抓取' });
+        }
+        if (p === '/api/overlay/config') {
+          const body = await readBody(req);
+          const region = ['full', 'half', 'quarter'].includes(body.region) ? body.region : overlayCfg.region;
+          let fontSize = Number(body.fontSize);
+          fontSize = Number.isFinite(fontSize) ? Math.min(60, Math.max(18, Math.round(fontSize))) : overlayCfg.fontSize;
+
+          const changed = region !== overlayCfg.region || fontSize !== overlayCfg.fontSize;
+          overlayCfg.region = region;
+          overlayCfg.fontSize = fontSize;
+          saveCfg();
+
+          // 弹幕窗是启动时读参数的，正在跑就重启一次让它生效
+          if (changed && overlay) {
+            stopOverlay();
+            startOverlay();
+            console.log(`显示的设置改了：区域 ${region}，字号 ${fontSize}，弹幕窗已重启`);
+            return json(res, 200, { ok: true, note: '已应用，弹幕窗重启了', cfg: overlayCfg });
+          }
+          return json(res, 200, { ok: true, note: changed ? '已保存，开弹幕窗时生效' : '没有变化', cfg: overlayCfg });
         }
         if (p === '/api/overlay/start') return json(res, 200, startOverlay());
         if (p === '/api/overlay/stop') return json(res, 200, stopOverlay());

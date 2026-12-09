@@ -43,6 +43,23 @@
   button.ghost{margin-left:auto; background:transparent; border-color:transparent; color:var(--dim); font-weight:400}
   button.ghost:hover{color:var(--text); border-color:var(--line)}
 
+  .tune{display:flex; flex-direction:column; gap:14px}
+  .row{display:flex; align-items:center; gap:12px; flex-wrap:wrap}
+  .row>.k{color:var(--dim); font-size:12px; width:60px; flex:none}
+  .chips{display:flex; gap:8px}
+  .chip{padding:7px 14px; font-size:13px; font-weight:500; border-radius:8px}
+  .chip.on{border-color:#255b5a; background:#10201f; color:var(--cyan)}
+  input[type=range]{
+    flex:1; max-width:300px; height:4px; appearance:none;
+    background:#232830; border-radius:2px; outline:none; cursor:pointer;
+  }
+  input[type=range]::-webkit-slider-thumb{
+    appearance:none; width:15px; height:15px; border-radius:50%;
+    background:var(--cyan); border:0; cursor:pointer;
+  }
+  .num{color:var(--cyan); font-variant-numeric:tabular-nums; width:30px; font-size:15px}
+  .tip{color:var(--dim); font-size:12px}
+
   section{background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px 18px}
   .grid{display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:14px 18px}
   .cell .k{color:var(--dim); font-size:12px; margin-bottom:5px}
@@ -95,6 +112,24 @@
     </div>
   </section>
 
+  <section class="tune">
+    <div class="row">
+      <span class="k">弹幕区域</span>
+      <div class="chips" id="regions">
+        <button class="chip" data-region="full">全屏</button>
+        <button class="chip" data-region="half">半屏</button>
+        <button class="chip" data-region="quarter">四分之一屏</button>
+      </div>
+      <span class="tip">半屏、四分之一都贴着屏幕底部</span>
+    </div>
+    <div class="row">
+      <span class="k">字号</span>
+      <input type="range" id="fs" min="18" max="60" step="1" value="30">
+      <span class="num" id="fs-val">30</span>
+      <span class="tip">松手后生效，弹幕窗会重启一下</span>
+    </div>
+  </section>
+
   <section class="logs">
     <h2>日志</h2>
     <pre id="log"></pre>
@@ -120,9 +155,13 @@ function toast(msg){
   t._h = setTimeout(() => t.classList.remove('show'), 2200);
 }
 
-async function post(path){
+async function post(path, body){
   try{
-    const r = await fetch(path, { method:'POST' });
+    const r = await fetch(path, {
+      method:'POST',
+      headers: body ? {'Content-Type':'application/json'} : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+    });
     const j = await r.json();
     if (j.note) toast(j.note);
     await refresh();
@@ -143,6 +182,19 @@ function paint(s){
   $('s-total').textContent = (st.danmakuTotal || 0) + ' 条';
   $('s-overlay').textContent = s.overlay ? '运行中' : '未启动';
   $('s-browser').textContent = s.browser ? '已打开' : '未打开';
+
+  const cfg = s.overlayCfg;
+  if (cfg) {
+    document.querySelectorAll('#regions .chip').forEach((b) => {
+      b.classList.toggle('on', b.dataset.region === cfg.region);
+    });
+    const fs = $('fs');
+    // 正在拖的时候别被每秒的刷新拽回去
+    if (document.activeElement !== fs) {
+      fs.value = cfg.fontSize;
+      $('fs-val').textContent = cfg.fontSize;
+    }
+  }
 
   const bStart = $('b-start'), bOverlay = $('b-overlay');
   bStart.textContent = s.active ? '停止抓弹幕' : '开始抓弹幕';
@@ -168,6 +220,24 @@ async function refresh(){
 }
 
 $('b-open').onclick = () => post('/api/open-browser');
+
+// 显示设置：区域三档、字号滑块。改动会发给控制端，正在跑就重启弹幕窗
+let cfgBusy = false;
+async function applyCfg(patch){
+  if (cfgBusy) return;
+  cfgBusy = true;
+  await post('/api/overlay/config', patch);
+  cfgBusy = false;
+}
+
+$('regions').onclick = (e) => {
+  const b = e.target.closest('button[data-region]');
+  if (!b || b.classList.contains('on')) return;
+  applyCfg({ region: b.dataset.region });
+};
+
+$('fs').oninput = () => { $('fs-val').textContent = $('fs').value; };
+$('fs').onchange = () => { applyCfg({ fontSize: Number($('fs').value) }); };
 $('b-start').onclick = () => post(snap && snap.active ? '/api/stop' : '/api/start');
 $('b-overlay').onclick = () => post(snap && snap.overlay ? '/api/overlay/stop' : '/api/overlay/start');
 $('b-stop').onclick = async () => {
