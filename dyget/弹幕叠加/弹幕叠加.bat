@@ -1,22 +1,49 @@
 @echo off
-chcp 65001 >nul
+setlocal
 cd /d "%~dp0"
-title å¼¹å¹•å åŠ 
+title µ¯Ä»µş¼Ó
 
 echo ================================
-echo   å¼¹å¹•å åŠ ï¼šé‡‡é›† + é€æ˜è¦†ç›–å±‚
+echo   µ¯Ä»µş¼Ó£º²É¼¯ + Í¸Ã÷¸²¸Ç²ã
 echo ================================
 echo.
-echo   å…³é—­æ–¹æ³•ï¼šCtrl + Alt + D
-echo   ï¼ˆè¦†ç›–å±‚æ˜¯é¼ æ ‡ç©¿é€çš„ï¼Œç‚¹ä¸åˆ°ï¼Œåªèƒ½ç”¨å¿«æ·é”®å…³ï¼‰
+echo   ¹Ø±Õ·½·¨£ºCtrl + Alt + D
+echo   ¸²¸Ç²ãÊÇÊó±ê´©Í¸µÄ£¬µã²»µ½£¬Ö»ÄÜÓÃ¿ì½İ¼ü¹Ø
 echo.
 
-start "dyget-server" /min cmd /c "node app\server.js"
-timeout /t 2 >nul
+where node >nul 2>nul
+if errorlevel 1 (
+  echo [´íÎó] ÕÒ²»µ½ node ÃüÁî¡£
+  echo        ÏÈÈ·ÈÏ Node.js ×°ºÃÁË£¬ÃüÁîĞĞÇÃ node -v Ó¦¸ÃÄÜ³ö°æ±¾ºÅ¡£
+  echo.
+  pause
+  exit /b 1
+)
 
+if not exist "app\server.js" goto nofiles
+if not exist "app\danmaku.ps1" goto nofiles
+
+echo [1/2] Æô¶¯²É¼¯¶Ë£¬×îĞ¡»¯´°¿Ú£¬ÔËĞĞÈÕÖ¾ÔÚÄÇ¸ö´°¿ÚÀï
+start "dyget-server" /min cmd /c "chcp 65001 >nul & node app\server.js"
+ping -n 4 127.0.0.1 >nul
+
+echo [2/2] Æô¶¯µ¯Ä»²ã
+echo       ¿´²»µ½ÈÎºÎ´°¿ÚÊÇÕı³£µÄ£¬ËüÊÇÈ«ÆÁÍ¸Ã÷´©Í¸²ã
 powershell -NoProfile -STA -ExecutionPolicy Bypass -File "app\danmaku.ps1"
+if errorlevel 1 (
+  echo.
+  echo [¾¯¸æ] µ¯Ä»²ãÍË³öÊ±±¨´í£¬´íÎóÂë %errorlevel%
+)
 
 taskkill /FI "WINDOWTITLE eq dyget-server*" /T /F >nul 2>&1
 echo.
-echo å·²é€€å‡º
-timeout /t 2 >nul
+echo ÒÑÍË³ö
+ping -n 4 127.0.0.1 >nul
+exit /b 0
+
+:nofiles
+echo [´íÎó] È±ÎÄ¼ş£ºapp\server.js »ò app\danmaku.ps1 ²»ÔÚ±¾Ä¿Â¼ÏÂ¡£
+echo        bat ÒªºÍ app ÎÄ¼ş¼Ğ·ÅÍ¬Ò»²ã¡£
+echo.
+pause
+exit /b 1
