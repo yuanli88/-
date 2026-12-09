@@ -56,18 +56,19 @@ $win.ShowActivated = $false
 $win.ResizeMode = 'NoResize'
 $win.WindowStartupLocation = 'Manual'
 
-# 窗口只覆盖要出弹幕的那一块。全屏透明窗口在 WPF 里走软件渲染，
+# 窗口只覆盖要出弹幕的那一块，且一律贴着屏幕顶部。全屏透明窗口在 WPF 里走软件渲染，
 # 每帧重画的面积越小越顺：四分之一屏时面积只有全屏的 1/4。
 $scrW = [System.Windows.SystemParameters]::PrimaryScreenWidth
 $scrH = [System.Windows.SystemParameters]::PrimaryScreenHeight
 $winTop = 0
-if ($Region -eq 'half') { $winTop = [int]($scrH * 0.5) }
-elseif ($Region -eq 'quarter') { $winTop = [int]($scrH * 0.75) }
+$winH = $scrH
+if ($Region -eq 'half') { $winH = [int]($scrH * 0.5) }
+elseif ($Region -eq 'quarter') { $winH = [int]($scrH * 0.25) }
 
 $win.Left = 0
 $win.Top = $winTop
 $win.Width = $scrW
-$win.Height = $scrH - $winTop
+$win.Height = $winH
 $win.Opacity = $Opacity
 
 $canvas = New-Object System.Windows.Controls.Canvas
@@ -95,13 +96,34 @@ $items = New-Object System.Collections.ArrayList
 # 弹幕轨道：一条弹幕占一行，从右边缘往左走。新弹幕上轨前先看那条轨道让没让开，
 # 让开了才放进去，避免后一条追尾前一条糊成一团。
 #
-# 区域：整块屏竖向切，只有下半部分出弹幕时，主播脸不被挡。
-#   full    整屏      half    下 1/2      quarter  下 1/4
+# 区域一律贴屏幕顶部：full 整屏 / half 上 1/2 / quarter 上 1/4
 $laneH = $lineH
 $laneCount = [Math]::Max(1, [Math]::Floor(($win.Height - $Margin) / $laneH))
 $laneGap = 48
 $laneLast = New-Object object[] $laneCount
 $maxBubble = [Math]::Min($maxW, $win.Width * 0.62)
+
+# 待上轨队列。一次可能涌进几十条（开窗时回放最近的弹幕、直播间刷屏），
+# 如果同一轮全部排上去，条条都停在右边缘同一个 x，轨道判定全是"占着"、
+# 保底选轨又总是选中同一条，结果全挤在一起。改成定时逐条放行，
+# 放不进去就等下一轮，让每条都有时间往前挪。
+$script:queue = New-Object System.Collections.ArrayList
+$script:queueMax = 12
+
+function Get-FreeLane {
+  param([double]$w)
+  # 空轨道优先，其次才是"上一条已经让开"的轨道。同档位里随机挑，避免总用最上面那条
+  $empty = New-Object System.Collections.ArrayList
+  $ready = New-Object System.Collections.ArrayList
+  for ($i = 0; $i -lt $laneCount; $i++) {
+    $last = $laneLast[$i]
+    if (-not $last) { [void]$empty.Add($i) }
+    elseif (($last.X + $last.W + $laneGap) -le $win.Width) { [void]$ready.Add($i) }
+  }
+  if ($empty.Count -gt 0) { return $empty[(Get-Random -Maximum $empty.Count)] }
+  if ($ready.Count -gt 0) { return $ready[(Get-Random -Maximum $ready.Count)] }
+  return -1
+}
 
 function Add-Bubble {
   param([string]$user, [string]$text, [string]$kind)
@@ -142,23 +164,8 @@ function Add-Bubble {
   $w = [Math]::Ceiling($tb.DesiredSize.Width)
   if ($w -le 0) { $w = $FontSize * 4 }
 
-  $free = New-Object System.Collections.ArrayList
-  for ($i = 0; $i -lt $laneCount; $i++) {
-    $last = $laneLast[$i]
-    if (-not $last -or ($win.Width - $last.X) -ge ($last.W + $laneGap)) { [void]$free.Add($i) }
-  }
-
-  if ($free.Count -gt 0) {
-    $lane = $free[(Get-Random -Maximum $free.Count)]
-  } else {
-    # 实在都占着，就挑跑得最远的那条，至少不会立刻压上
-    $lane = 0
-    $best = -1.0
-    for ($i = 0; $i -lt $laneCount; $i++) {
-      $t = $win.Width - $laneLast[$i].X
-      if ($t -gt $best) { $best = $t; $lane = $i }
-    }
-  }
+  $lane = Get-FreeLane -w $w
+  if ($lane -lt 0) { return $false }   # 所有轨道都还占着，这条留着下一轮再放
 
   # 用 TranslateTransform 平移，不走 Canvas.Left：
   # 改附加属性会触发布局计算，改 transform 只重新合成，每帧成本低得多
@@ -176,9 +183,13 @@ function Add-Bubble {
   [void]$items.Add($it)
 
   while ($items.Count -gt $MaxItems) {
-    $canvas.Children.Remove($items[0].El)
+    $old = $items[0]
+    $canvas.Children.Remove($old.El)
+    # 轨道记录要跟着清掉，否则那条轨道会一直以为还被它占着
+    if ([object]::ReferenceEquals($laneLast[$old.Lane], $old)) { $laneLast[$old.Lane] = $null }
     $items.RemoveAt(0)
   }
+  return $true
 }
 
 function Add-Raw([string]$raw) {
@@ -244,6 +255,7 @@ function Ontick {
     $it.X = $it.X - $shift
     if (($it.X + $it.W) -lt 0) {
       $canvas.Children.Remove($it.El)
+      if ([object]::ReferenceEquals($laneLast[$it.Lane], $it)) { $laneLast[$it.Lane] = $null }
       $items.RemoveAt($i)
     } else {
       $it.Tr.X = $it.X
@@ -255,6 +267,13 @@ $script:lastAnimate = 0.0
 
 # ---------- 定时器 ----------
 
+# 放行一条：能上轨就出队，上不去就等下一轮
+function Admit {
+  if ($script:queue.Count -eq 0) { return }
+  $o = $script:queue[0]
+  if (Add-Bubble -user $o.u -text $o.t -kind $o.k) { $script:queue.RemoveAt(0) }
+}
+
 $poll = New-Object System.Windows.Threading.DispatcherTimer
 $poll.Interval = [TimeSpan]::FromMilliseconds(120)
 $poll.Add_Tick({
@@ -264,12 +283,18 @@ $poll.Add_Tick({
     while ($script:pending.Count -gt 0) {
       $o = $script:pending[0]
       $script:pending.RemoveAt(0)
-      Add-Bubble -user $o.u -text $o.t -kind $o.k
+      [void]$script:queue.Add($o)
     }
+    # 队列太长说明进得比出得快，丢最旧的、留最新的，别让画面一直播老弹幕
+    while ($script:queue.Count -gt $script:queueMax) { $script:queue.RemoveAt(0) }
   } catch {
     $script:pos = 0L
   }
 })
+
+$pump = New-Object System.Windows.Threading.DispatcherTimer
+$pump.Interval = [TimeSpan]::FromMilliseconds(70)
+$pump.Add_Tick({ Admit })
 
 $anim = New-Object System.Windows.Threading.DispatcherTimer
 $anim.Interval = [TimeSpan]::FromMilliseconds(8)
@@ -289,7 +314,7 @@ $demoTimer.Add_Tick({
   $words = @('这波操作可以', '主播今天状态不错', '钻石点点点', '这个地图我熟', '下班了明天见', '666', '刚来，讲到哪了')
   $n = $names[(Get-Random -Minimum 0 -Maximum $names.Count)]
   $w = $words[(Get-Random -Minimum 0 -Maximum $words.Count)]
-  Add-Bubble -user $n -text $w -kind 'chat'
+  [void]$script:queue.Add([pscustomobject]@{ u = $n; t = $w; k = 'chat' })
 })
 
 if ($Demo) { $demoTimer.Start() }
@@ -301,7 +326,10 @@ if ($Stats) {
   $fpsTimer.Add_Tick({
     $f = $script:frames
     $script:frames = 0
-    $line = ("fps={0:N1}  onscreen={1}" -f ($f / 3.0), $items.Count)
+    # 顺便报一下当前占了几条轨道：全都挤在一条上时这个数会是 1
+    $laneUsed = @{}
+    foreach ($it in $items) { $laneUsed[$it.Lane] = 1 }
+    $line = ("fps={0:N1}  onscreen={1}  lanes={2}/{3}  queued={4}" -f ($f / 3.0), $items.Count, $laneUsed.Count, $laneCount, $script:queue.Count)
     [Console]::WriteLine($line)
     try {
       $logPath = Join-Path $root 'runtime\fps.txt'
@@ -345,6 +373,7 @@ $win.Add_Closed({
 })
 
 $poll.Start()
+$pump.Start()
 $anim.Start()
 $rePin.Start()
 
