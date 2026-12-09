@@ -84,6 +84,13 @@
   .kw .del:hover{color:var(--pink); background:#1e1216}
   .kf-empty{color:var(--dim); font-size:12px; margin-top:12px}
 
+  .funnel{
+    margin-top:12px; padding-top:10px; border-top:1px dashed var(--line);
+    color:var(--dim); font-size:12px; font-variant-numeric:tabular-nums; line-height:1.7;
+  }
+  .funnel b{color:var(--text); font-weight:600}
+  .funnel .warn{color:var(--warn)}
+
   section{background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px 18px}
   .grid{display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:14px 18px}
   .cell .k{color:var(--dim); font-size:12px; margin-bottom:5px}
@@ -134,6 +141,8 @@
       <div class="cell"><div class="k">弹幕窗</div><div class="v" id="s-overlay">未启动</div></div>
       <div class="cell"><div class="k">浏览器</div><div class="v" id="s-browser">未打开</div></div>
     </div>
+    <div class="funnel" id="s-funnel">采集漏斗：—</div>
+    <div class="funnel" id="s-ov" style="display:none"></div>
   </section>
 
   <section class="tune">
@@ -231,6 +240,24 @@ function paint(s){
   }
 
   renderFilter(s.filter);
+
+  // 采集漏斗：页面冒出多少、卡在哪一层、最后留下多少
+  const f = st.funnel || {};
+  $('s-funnel').textContent =
+    `采集漏斗：页面冒出 ${f.page || 0} 条 → 留下 ${f.kept || 0} 条` +
+    `（重复 ${f.dup || 0}，系统规则丢 ${f.rule || 0}，关键词丢 ${f.kw || 0}）`;
+
+  // 弹幕窗自己报的数：抓到不等于放出来了，这里能看出显示端有没有偷偷丢
+  const ov = s.overlayStats;
+  const ovLine = $('s-ov');
+  if (ov) {
+    const lost = (ov.dropQueue || 0) + (ov.dropOld || 0);
+    ovLine.style.display = '';
+    ovLine.textContent = `弹幕窗：屏上 ${ov.onscreen} 条，排队 ${ov.queued} 条，轨道 ${ov.lanesUsed}/${ov.lanes}` +
+      (lost ? `，已丢 ${lost} 条（队列满 ${ov.dropQueue}，条数上限 ${ov.dropOld}）` : '，没丢过');
+  } else {
+    ovLine.style.display = 'none';
+  }
 
   const bStart = $('b-start'), bOverlay = $('b-overlay');
   bStart.textContent = s.active ? '停止抓弹幕' : '开始抓弹幕';

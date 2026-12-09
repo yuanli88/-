@@ -104,8 +104,13 @@ $maxBubble = [Math]::Min($maxW, $win.Width * 0.62)
 # 如果同一轮全部排上去，条条都停在右边缘同一个 x，轨道判定全是"占着"、
 # 保底选轨又总是选中同一条，结果全挤在一起。改成定时逐条放行，
 # 放不进去就等下一轮，让每条都有时间往前挪。
+#
+# 队列上限给到 60：以前是 12，弹幕一密就悄悄丢老的，用户看不到却又觉得"少了几条"。
+# 60 条在内存里没什么成本，宁可晚一两秒出，也别无声地扔掉。
 $script:queue = New-Object System.Collections.ArrayList
-$script:queueMax = 12
+$script:queueMax = 60
+$script:dropQueue = 0   # 队列满被丢掉的（进窗后丢的，没上过屏）
+$script:dropOld = 0     # 上屏后因为条数上限被提前摘掉的
 
 function Get-FreeLane {
   param([double]$w)
@@ -174,6 +179,7 @@ function Add-Bubble {
     # 轨道记录要跟着清掉，否则那条轨道会一直以为还被它占着
     if ([object]::ReferenceEquals($laneLast[$old.Lane], $old)) { $laneLast[$old.Lane] = $null }
     $items.RemoveAt(0)
+    $script:dropOld++
   }
   return $true
 }
@@ -244,9 +250,13 @@ $script:lastAnimate = 0.0
 
 # 放行一条：能上轨就出队，上不去就等下一轮
 function Admit {
-  if ($script:queue.Count -eq 0) { return }
+  if ($script:queue.Count -eq 0) { return $false }
   $o = $script:queue[0]
-  if (Add-Bubble -user $o.u -text $o.t -kind $o.k) { $script:queue.RemoveAt(0) }
+  if (Add-Bubble -user $o.u -text $o.t -kind $o.k) {
+    $script:queue.RemoveAt(0)
+    return $true
+  }
+  return $false
 }
 
 $poll = New-Object System.Windows.Threading.DispatcherTimer
@@ -260,8 +270,12 @@ $poll.Add_Tick({
       $script:pending.RemoveAt(0)
       [void]$script:queue.Add($o)
     }
-    # 队列太长说明进得比出得快，丢最旧的、留最新的，别让画面一直播老弹幕
-    while ($script:queue.Count -gt $script:queueMax) { $script:queue.RemoveAt(0) }
+    # 队列太长说明进得比出得快，丢最旧的、留最新的，别让画面一直播老弹幕。
+    # 丢了几条记下来，控制中心能看到这个数
+    while ($script:queue.Count -gt $script:queueMax) {
+      $script:queue.RemoveAt(0)
+      $script:dropQueue++
+    }
   } catch {
     $script:pos = 0L
   }
@@ -269,7 +283,15 @@ $poll.Add_Tick({
 
 $pump = New-Object System.Windows.Threading.DispatcherTimer
 $pump.Interval = [TimeSpan]::FromMilliseconds(70)
-$pump.Add_Tick({ Admit })
+$pump.Add_Tick({
+  # 一轮多放几条：空轨道多的时候逐条放太慢，队列会堆起来。
+  # Add-Bubble 自己会判轨道让没让开，连续放不会追尾
+  $n = 0
+  while ($n -lt 6) {
+    if (-not (Admit)) { break }
+    $n++
+  }
+})
 
 $anim = New-Object System.Windows.Threading.DispatcherTimer
 $anim.Interval = [TimeSpan]::FromMilliseconds(8)
@@ -314,6 +336,30 @@ if ($Stats) {
   $fpsTimer.Start()
 }
 
+# 每 3 秒把屏上条数、队列长度、丢掉的条数写到 runtime 里，控制中心读它来显示。
+# 没有这个数就分不清"没抓到"和"抓到但没显示出来"
+$statsFile = Join-Path $root 'runtime\overlay-stats.json'
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$statTimer = New-Object System.Windows.Threading.DispatcherTimer
+$statTimer.Interval = [TimeSpan]::FromSeconds(3)
+$statTimer.Add_Tick({
+  try {
+    $laneUsed = @{}
+    foreach ($it in $items) { $laneUsed[$it.Lane] = 1 }
+    $o = [ordered]@{
+      onscreen  = $items.Count
+      queued    = $script:queue.Count
+      lanes     = $laneCount
+      lanesUsed = $laneUsed.Count
+      dropQueue = $script:dropQueue
+      dropOld   = $script:dropOld
+      region    = $Region
+      at        = [DateTimeOffset]::Now.ToUnixTimeSeconds()
+    }
+    [IO.File]::WriteAllText($statsFile, ($o | ConvertTo-Json -Compress), $utf8NoBom)
+  } catch {}
+})
+
 # ---------- 穿透与热键 ----------
 
 $win.Add_SourceInitialized({
@@ -351,5 +397,6 @@ $poll.Start()
 $pump.Start()
 $anim.Start()
 $rePin.Start()
+$statTimer.Start()
 
 [void]$win.ShowDialog()

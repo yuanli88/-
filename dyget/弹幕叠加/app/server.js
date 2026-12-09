@@ -230,6 +230,7 @@ const state = {
   danmakuTotal: 0,
   rate: 0,
   blocked: 0,
+  funnel: { page: 0, dup: 0, rule: 0, kw: 0, kept: 0 },
   hidden: !KEEP_PAGE_DANMAKU,
   updated: 0,
   note: '',
@@ -366,6 +367,7 @@ function writeState() {
   state.danmakuTotal = stats.total;
   state.rate = stats.rate;
   state.blocked = stats.blocked;
+  state.funnel = funnel;
   try {
     fs.mkdirSync(RUNTIME, { recursive: true });
     fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 2), 'utf8');
@@ -382,6 +384,10 @@ function appendFeed(line) {
 // ---------- 弹幕解析 ----------
 
 const recent = new Map();
+
+// 同一句话在多少毫秒内算重复。抖音会重渲染列表，同一条会以新节点再出现一次，
+// 所以要挡；但窗口开太大，同一个人连发两遍就会被吃掉，700ms 够用
+const DEDUP_MS = 700;
 
 // 系统消息和互动提示一律丢掉：进场、点赞、送礼、关注、加粉丝团。
 // 这些刷得比人说话还快（一场直播里进场能占一多半），留在画面上只会盖住真内容。
@@ -417,23 +423,29 @@ function clean(raw) {
   return { user, text };
 }
 
+// 采集漏斗：页面上一共冒出多少条、其中多少被重复/规则/关键词吃掉、最后留下多少。
+// 少弹幕的时候看这四个数就知道丢在哪一层了
+const funnel = { page: 0, dup: 0, rule: 0, kw: 0, kept: 0 };
+
 function push(raw) {
   const key = raw;
   const last = recent.get(key) || 0;
-  if (now() - last < 1500) return;
+  if (now() - last < DEDUP_MS) { funnel.dup += 1; return; }
   recent.set(key, now());
   if (recent.size > 500) {
     const cutoff = now() - 60000;
     for (const [k, v] of recent) if (v < cutoff) recent.delete(k);
   }
   const p = clean(raw);
-  if (!p) return;
+  if (!p) { funnel.rule += 1; return; }
   const kw = matchKeyword(p.text);
   if (kw) {
+    funnel.kw += 1;
     stats.blocked += 1;
     hitKeyword(kw, p.text);
     return;
   }
+  funnel.kept += 1;
   stats.seq += 1;
   stats.total += 1;
   rateWindow.push(now());
@@ -472,6 +484,7 @@ async function attach() {
 async function loop() {
   let lastStateWrite = 0;
   let lastAttachTry = 0;
+  let lastHide = 0;
 
   for (;;) {
     try {
@@ -508,11 +521,15 @@ async function loop() {
             state.phase = 'reading';
             state.note = '';
             state.ok = true;
-            for (const t of r.fresh || []) push(t);
+            const fresh = r.fresh || [];
+            funnel.page += fresh.length;
+            for (const t of fresh) push(t);
           }
 
-          // 隐藏网页弹幕：页面导航后会被重置，所以每轮检查一次（幂等，很快）
-          if (!KEEP_PAGE_DANMAKU) {
+          // 隐藏网页弹幕：页面导航后会被重置。检查是幂等的，2 秒看一眼就够，
+          // 没必要每轮都多跑一次求值（那点时间用来多读一次弹幕更值）
+          if (!KEEP_PAGE_DANMAKU && now() - lastHide > 2000) {
+            lastHide = now();
             try { await ev(conn, hideExpr); } catch {}
           }
         }
@@ -535,7 +552,9 @@ async function loop() {
       writeState();
     }
 
-    await sleep(450);
+    // 采样间隔：每轮就是一次 CDP 求值，450ms 在刷屏时容易漏（一条弹幕在页面上活的
+    // 时间比这短就永远看不到）。压到 200ms，CPU 代价很小
+    await sleep(200);
   }
 }
 
@@ -562,12 +581,27 @@ function readBody(req) {
   });
 }
 
+const OVERLAY_STATS_FILE = path.join(RUNTIME, 'overlay-stats.json');
+
+// 弹幕窗每 3 秒自己报一次屏上条数/队列/丢弃数。超过 15 秒没更新就当它没在跑
+function readOverlayStats() {
+  try {
+    const o = JSON.parse(fs.readFileSync(OVERLAY_STATS_FILE, 'utf8'));
+    if (!o || typeof o.at !== 'number') return null;
+    if (now() / 1000 - o.at > 15) return null;
+    return o;
+  } catch {
+    return null;
+  }
+}
+
 async function snapshot() {
   return {
     state,
     active,
     overlay: !!overlay,
     overlayPid: overlay ? overlay.pid : 0,
+    overlayStats: readOverlayStats(),
     browser: await hasDebug(),
     overlayCfg,
     filter: { keywords, blocked: stats.blocked },
