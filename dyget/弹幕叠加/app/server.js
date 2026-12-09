@@ -26,11 +26,9 @@ const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
+const zlib = require('zlib');
 
 const ROOT = path.join(__dirname, '..');
-const RUNTIME = path.join(ROOT, 'runtime');
-const STATE_FILE = path.join(RUNTIME, 'state.json');
-const FEED_FILE = path.join(RUNTIME, 'danmaku.jsonl');
 
 const args = process.argv.slice(2);
 const flag = (n) => args.includes('--' + n);
@@ -39,6 +37,11 @@ const opt = (n, d) => {
   if (i < 0) return d;
   return args[i + 1] && !args[i + 1].startsWith('--') ? args[i + 1] : d;
 };
+
+// 测试时可以用 --runtime runtime/test 指到别处，免得跟正在跑的实例抢同一份文件
+const RUNTIME = path.join(ROOT, opt('runtime', 'runtime'));
+const STATE_FILE = path.join(RUNTIME, 'state.json');
+const FEED_FILE = path.join(RUNTIME, 'danmaku.jsonl');
 
 const PORT = Number(opt('port', 9222));
 const PROFILE = path.join(ROOT, 'edge-profile-' + PORT);
@@ -77,7 +80,9 @@ class Conn {
     this.seq = 0;
     this.pending = new Map();
     this.alive = false;
+    this.handlers = []; // CDP 事件的回调（Network.* 这类没有 id 的消息）
   }
+  onEvent(fn) { this.handlers.push(fn); }
   open() {
     return new Promise((resolve, reject) => {
       const ws = new WebSocket(this.url);
@@ -96,7 +101,9 @@ class Conn {
       const { res, rej } = this.pending.get(m.id);
       this.pending.delete(m.id);
       m.error ? rej(new Error(m.error.message)) : res(m.result);
+      return;
     }
+    if (m.method) for (const fn of this.handlers) { try { fn(m); } catch {} }
   }
   send(method, params = {}) {
     const id = ++this.seq;
@@ -231,6 +238,7 @@ const state = {
   rate: 0,
   blocked: 0,
   funnel: { page: 0, dup: 0, rule: 0, kw: 0, kept: 0 },
+  source: '', // 弹幕从哪来的：ws=弹幕流，dom=网页元素
   hidden: !KEEP_PAGE_DANMAKU,
   updated: 0,
   note: '',
@@ -439,8 +447,11 @@ function clean(raw) {
 // 少弹幕的时候看这四个数就知道丢在哪一层了
 const funnel = { page: 0, dup: 0, rule: 0, kw: 0, kept: 0 };
 
-function push(raw) {
-  const key = raw;
+// 两条路径（DOM / WebSocket）最后都走这里：去重、关键词、写文件
+function pushText(user, text) {
+  const t = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!t) { funnel.rule += 1; return; }
+  const key = user + '\u0001' + t;
   const last = recent.get(key) || 0;
   if (now() - last < DEDUP_MS) { funnel.dup += 1; return; }
   recent.set(key, now());
@@ -448,20 +459,122 @@ function push(raw) {
     const cutoff = now() - 60000;
     for (const [k, v] of recent) if (v < cutoff) recent.delete(k);
   }
-  const p = clean(raw);
-  if (!p) { funnel.rule += 1; return; }
-  const kw = matchKeyword(p.text);
+  const kw = matchKeyword(t);
   if (kw) {
     funnel.kw += 1;
     stats.blocked += 1;
-    hitKeyword(kw, p.text);
+    hitKeyword(kw, t);
     return;
   }
   funnel.kept += 1;
   stats.seq += 1;
   stats.total += 1;
   rateWindow.push(now());
-  appendFeed({ id: stats.seq, ts: now(), u: p.user, t: p.text, k: 'chat' });
+  appendFeed({ id: stats.seq, ts: now(), u: user, t, k: 'chat' });
+}
+
+// DOM 路径：拿到「用户名：内容」的原始串，剥前缀、丢系统提示，再进 pushText
+function push(raw) {
+  const p = clean(raw);
+  if (!p) { funnel.rule += 1; return; }
+  pushText(p.user, p.text);
+}
+
+// ---------- 弹幕流：直接旁听 WebSocket 推送 ----------
+//
+// 页面上的聊天面板是 DOM。把它收起来、折叠、或者按 F11 全屏，那些节点就没了，
+// 读 DOM 的采集也就跟着空转。抖音的弹幕真正走的是页面里一条 WebSocket，
+// 内容是 protobuf。这里用 CDP 的 Network 域旁听那条流，跟面板开没开、是不是全屏都无关。
+//
+// 顺带解决两件事：DOM 只保留最近几十条，刷得快就漏；这条流是逐条推的，一条不少。
+// 而且每条消息带 method，「送礼 / 进场 / 点赞 / 粉丝团」各有各的 method，
+// 只认 WebcastChatMessage 就行，不用再拿正则猜哪些是系统提示。
+
+function pbVarint(buf, i) {
+  let v = 0, s = 0, b;
+  do { b = buf[i++]; v += (b & 0x7f) * 2 ** s; s += 7; } while (b & 0x80);
+  return [v, i];
+}
+
+// 极简 protobuf 遍历，返回 [[字段号, 类型, 值], ...]，类型 0=varint 2=长度 1=64位 5=32位
+function pbFields(buf) {
+  const out = [];
+  let i = 0;
+  while (i < buf.length) {
+    let key;
+    [key, i] = pbVarint(buf, i);
+    const f = key >> 3, t = key & 7;
+    if (t === 0) { let v; [v, i] = pbVarint(buf, i); out.push([f, 0, v]); }
+    else if (t === 2) { let n; [n, i] = pbVarint(buf, i); out.push([f, 2, buf.subarray(i, i + n)]); i += n; }
+    else if (t === 5) { out.push([f, 5, buf.subarray(i, i + 4)]); i += 4; }
+    else if (t === 1) { out.push([f, 1, buf.subarray(i, i + 8)]); i += 8; }
+    else break;
+  }
+  return out;
+}
+
+const pbOne = (list, f) => { const a = list.filter((x) => x[0] === f); return a.length ? a[0][2] : undefined; };
+const pbStr = (v) => (Buffer.isBuffer(v) ? v.toString('utf8') : '');
+
+// PushFrame → Response → Message{method, payload}；只留聊天
+// 字段号：PushFrame.payload=8，Response.messages=1，Message.method=1/payload=2，
+// ChatMessage.common=1/user=2/content=3，User.nickname=3
+function decodeFrame(b64) {
+  const out = [];
+  let frame;
+  try { frame = pbFields(Buffer.from(b64, 'base64')); } catch { return out; }
+  const payload = pbOne(frame, 8);
+  if (!Buffer.isBuffer(payload)) return out;
+
+  let resp = [];
+  try { resp = pbFields(payload); } catch {}
+  if (!pbOne(resp, 1)) {
+    // 偶尔整段还压了一层 gzip
+    try { resp = pbFields(zlib.gunzipSync(payload)); } catch { return out; }
+  }
+
+  for (const [f, t, mb] of resp) {
+    if (f !== 1 || t !== 2) continue;
+    let m;
+    try { m = pbFields(mb); } catch { continue; }
+    if (pbStr(pbOne(m, 1)) !== 'WebcastChatMessage') continue;
+
+    const body = pbOne(m, 2);
+    if (!Buffer.isBuffer(body)) continue;
+    let cm;
+    try { cm = pbFields(body); } catch { continue; }
+
+    const text = pbStr(pbOne(cm, 3)).replace(/\s+/g, ' ').trim();
+    if (!text) continue;
+
+    let user = '';
+    const ub = pbOne(cm, 2);
+    if (Buffer.isBuffer(ub)) { try { user = pbStr(pbOne(pbFields(ub), 3)); } catch {} }
+    out.push({ user, text });
+  }
+  return out;
+}
+
+// 最近一次收到弹幕流的时间。15 秒没动静就认为这条流没在给数据（没进直播间、或页面换了），
+// 退回读 DOM 的老办法
+let lastWsTs = 0;
+const WS_IDLE_MS = 15000;
+
+function onWsChat(d) {
+  if (!active) return; // 点了「停止抓弹幕」就只旁听不记录
+  lastWsTs = now();
+  funnel.page += 1;
+  pushText(d.user, d.text); // 这里的消息本身就是聊天，不用再过 clean() 的规则
+}
+
+function attachWs(conn) {
+  conn.onEvent((m) => {
+    if (m.method !== 'Network.webSocketFrameReceived') return;
+    const r = m.params && m.params.response;
+    if (!r || r.opcode !== 2 || !r.payloadData) return;
+    for (const d of decodeFrame(r.payloadData)) onWsChat(d);
+  });
+  conn.send('Network.enable', {}).catch(() => {});
 }
 
 // ---------- 主循环 ----------
@@ -488,6 +601,7 @@ async function attach() {
   const c = new Conn(page.webSocketDebuggerUrl);
   await c.open();
   try { await c.send('Runtime.enable'); } catch {}
+  attachWs(c);
   conn = c;
   connPage = page.id;
   return true;
@@ -526,7 +640,15 @@ async function loop() {
           state.height = (r.meta && r.meta.h) || 0;
           state.quality = (r.meta && r.meta.quality) || '';
 
-          if (!r.hasChat && !r.room) {
+          // 有 WebSocket 弹幕在流，就以它为准：DOM 那套一律不读，
+          // 免得同一句话从两条路各算一次。房间号/弹幕面板有没有都不影响
+          const wsAlive = now() - lastWsTs < WS_IDLE_MS;
+          state.source = wsAlive ? 'ws' : 'dom';
+          if (wsAlive) {
+            state.phase = 'reading';
+            state.note = '';
+            state.ok = true;
+          } else if (!r.hasChat && !r.room) {
             state.phase = 'waiting-room';
             state.note = '还没进直播间，进去后自动开始';
           } else {
@@ -826,7 +948,45 @@ if (flag('selftest')) {
   process.exit(0);
 }
 
-main().catch((e) => {
-  console.error('出错了：' + e.message);
-  process.exit(1);
-});
+// 旁听自检：node app/server.js --wstest 8
+// 不启动采集、不写文件，只是接上当前页面，把解码出来的弹幕打出来，用来验证这条流还能不能读
+if (flag('wstest')) {
+  const secs = Number(opt('wstest', 8)) || 8;
+  (async () => {
+    if (!(await hasDebug())) {
+      console.log(`调试端口 ${PORT} 没开，先开浏览器`);
+      process.exit(1);
+    }
+    const page = await pickPage();
+    if (!page) {
+      console.log('没有可接入的页面');
+      process.exit(1);
+    }
+    const c = new Conn(page.webSocketDebuggerUrl);
+    await c.open();
+    let n = 0;
+    c.onEvent((m) => {
+      if (m.method !== 'Network.webSocketFrameReceived') return;
+      const r = m.params && m.params.response;
+      if (!r || r.opcode !== 2 || !r.payloadData) return;
+      for (const d of decodeFrame(r.payloadData)) {
+        n += 1;
+        if (n <= 10) console.log(`  ${d.user}：${d.text}`);
+      }
+    });
+    await c.send('Network.enable', {});
+    console.log(`${String(page.url).slice(0, 70)}  旁听 ${secs} 秒……`);
+    await sleep(secs * 1000);
+    console.log(`\n解出 ${n} 条聊天`);
+    process.exit(0);
+  })();
+}
+
+if (flag('wstest')) {
+  // 这里只是旁听，别顺手把 main() 也跑起来，否则会写 state/danmaku 文件
+} else {
+  main().catch((e) => {
+    console.error('出错了：' + e.message);
+    process.exit(1);
+  });
+}

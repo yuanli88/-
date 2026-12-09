@@ -243,8 +243,9 @@ function paint(s){
 
   // 采集漏斗：页面冒出多少、卡在哪一层、最后留下多少
   const f = st.funnel || {};
+  const src = st.source === 'ws' ? '弹幕流' : st.source === 'dom' ? '网页元素' : '—';
   $('s-funnel').textContent =
-    `采集漏斗：页面冒出 ${f.page || 0} 条 → 留下 ${f.kept || 0} 条` +
+    `采集漏斗（${src}）：页面冒出 ${f.page || 0} 条 → 留下 ${f.kept || 0} 条` +
     `（重复 ${f.dup || 0}，系统规则丢 ${f.rule || 0}，关键词丢 ${f.kw || 0}）`;
 
   // 弹幕窗自己报的数：抓到不等于放出来了，这里能看出显示端有没有偷偷丢
