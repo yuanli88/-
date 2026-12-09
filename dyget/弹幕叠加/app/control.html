@@ -267,9 +267,11 @@ function paint(s){
     // WPF 那版不报 renderer 字段，没这个字段就是 WPF
     const rname = ov.renderer === 'dib' ? 'DIB' : 'WPF';
     const fps = Number.isFinite(ov.fps) ? `，${Math.round(ov.fps)} 帧` : '';
+    // 上限跟着区域走，直接显示"屏上 N/上限"，免得"已丢"那个数和采集那边混起来
+    const cap = (s.overlayCfg && s.overlayCfg.maxItems) || 0;
     ovLine.style.display = '';
-    ovLine.textContent = `弹幕窗（${rname}）：屏上 ${ov.onscreen} 条，排队 ${ov.queued} 条，轨道 ${ov.lanesUsed}/${ov.lanes}${fps}` +
-      (lost ? `，已丢 ${lost} 条（队列满 ${ov.dropQueue}，条数上限 ${ov.dropOld}）` : '，没丢过');
+    ovLine.textContent = `弹幕窗（${rname}）：屏上 ${ov.onscreen}${cap ? '/' + cap : ''} 条，排队 ${ov.queued} 条，轨道 ${ov.lanesUsed}/${ov.lanes}${fps}` +
+      (lost ? `，已丢 ${lost} 条（队列满 ${ov.dropQueue}，到上限挤掉 ${ov.dropOld}）` : '，没丢过');
   } else {
     ovLine.style.display = 'none';
   }

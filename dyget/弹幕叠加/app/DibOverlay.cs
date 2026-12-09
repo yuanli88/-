@@ -265,8 +265,8 @@ public class DibOverlay
             try {
                 Tick(t0);
                 double used = sw.Elapsed.TotalMilliseconds - t0;
-                // 目标 60 帧。留 1ms 余量，避免 sleep 上来就被下一帧判定超时
-                int wait = (int)Math.Round(1000.0 / 60.0 - used);
+                // 目标 90 帧。留 1ms 余量，避免 sleep 上来就被下一帧判定超时
+                int wait = (int)Math.Round(1000.0 / 90.0 - used);
                 if (wait > 0) Thread.Sleep(wait);
             } catch {
                 Thread.Sleep(16);

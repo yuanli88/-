@@ -254,6 +254,12 @@ let overlay = null;
 // 弹幕窗的显示参数：区域 + 字号 + 渲染方式。改了要重启弹幕窗才生效，存在 runtime 里下次接着用
 const CFG_FILE = path.join(RUNTIME, 'overlay-config.json');
 const overlayCfg = { region: 'full', fontSize: 30, renderer: 'wpf' };
+
+// 同屏条数上限。轨道越多能挂的越多：全屏 21 条轨道、半屏 10 条、四分之一 4 条。
+// 半屏按每轨 5 条给到 50。这个值只决定"超过就撤最旧的"，能不能上轨另有轨道判定管
+const MAX_ITEMS = { full: 26, half: 50, quarter: 26 };
+const maxItemsFor = (region) => MAX_ITEMS[region] || 26;
+
 try {
   const saved = JSON.parse(fs.readFileSync(CFG_FILE, 'utf8'));
   if (['full', 'half', 'quarter'].includes(saved.region)) overlayCfg.region = saved.region;
@@ -332,6 +338,7 @@ function startOverlay(extraArgs) {
   const argv = ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', script,
     '-Region', overlayCfg.region,
     '-FontSize', String(overlayCfg.fontSize),
+    '-MaxItems', String(maxItemsFor(overlayCfg.region)),
   ].concat(extraArgs || []);
   const p = spawn(PS_EXE, argv, { windowsHide: false });
   overlay = p;
@@ -741,7 +748,7 @@ async function snapshot() {
     overlayPid: overlay ? overlay.pid : 0,
     overlayStats: readOverlayStats(),
     browser: await hasDebug(),
-    overlayCfg,
+    overlayCfg: Object.assign({}, overlayCfg, { maxItems: maxItemsFor(overlayCfg.region) }),
     filter: { keywords, blocked: stats.blocked },
     log: ring.slice(-120),
     uptime: Math.round((now() - stats.startedAt) / 1000),
