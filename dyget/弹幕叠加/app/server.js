@@ -427,7 +427,9 @@ function clean(raw) {
 
   // 进场提示没有冒号，形如「小明来了」「小明 来了」。带冒号的「XX：我来了」是真说话，别误杀
   if (i <= 0 && /来了\s*$/.test(raw)) return null;
-  if (i <= 0 && SYS_NO_COLON.some((re) => re.test(raw))) return null;
+  // 「小明等 57 人在说 这把加了10分」也没有冒号，但它是真聊天被合并的写法，不能按系统提示杀
+  const merged = /等\s*\d+\s*人?\s*在[说看]/.test(raw);
+  if (i <= 0 && !merged && SYS_NO_COLON.some((re) => re.test(raw))) return null;
   if (SYS_PATTERNS.some((re) => re.test(raw))) return null;
   if (/^欢迎来到直播间|抖音严禁未成年人/.test(text)) return null; // 系统公告，又长又重复
   return { user, text };
@@ -807,6 +809,7 @@ if (flag('selftest')) {
     '用户8181099467782 为主播送了 5个棒棒糖',
     '小林：这把加了10分',
     '小林：我为主播加了10分',
+    '小明等5人在说 我这把加了10分',
   ];
   let kept = 0;
   let kwHit = 0;
