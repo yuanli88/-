@@ -16,3 +16,6 @@ dyget/mpv/portable_config/cache/
 # 运行期临时文件
 dyget/_*
 *.log
+
+# 运行期数据：状态快照与弹幕流，每次启动都会重建
+dyget/runtime/
