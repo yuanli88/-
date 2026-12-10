@@ -1,7 +1,8 @@
 'use strict';
 
-// 采集核心：把弹幕从页面/弹幕流读出来、去重过滤、落盘，并维护状态机。
-// 两条路径（DOM / WebSocket）最后都走 pushText()：去重 → 关键词 → 写文件。
+// 采集核心：旁听页面的 WebSocket 弹幕流、解码、去重过滤、落盘，并维护状态机。
+// 没有 DOM 兜底：DOM 只是渲染结果，聊天面板收起 / F11 全屏就没了，
+// 而弹幕真正的来源是播放器建的那条 WS 连接。断流就是断流，不再猜网页元素。
 
 const cfg = require('./config');
 const cdp = require('./cdp');
@@ -9,13 +10,12 @@ const pb = require('./protobuf');
 const filter = require('./filter');
 const { now, sleep, stats, funnel, state, runtime, appendFeed, writeState } = require('./state');
 
-// 采集漏斗：页面上一共冒出多少条、其中多少被重复/规则/关键词吃掉、最后留下多少。
-// 少弹幕的时候看这四个数就知道丢在哪一层了
+// 漏斗：流里解出多少条聊天、多少被重复/关键词吃掉、最后留下多少。
+// 少弹幕的时候看这三个数就知道丢在哪一层了
 
-// 两条路径共用：去重、关键词、写文件
 function pushText(user, text) {
   const t = String(text || '').replace(/\s+/g, ' ').trim();
-  if (!t) { funnel.rule += 1; return; }
+  if (!t) return;
   const key = user + '\u0001' + t;
   const last = runtime.recent.get(key) || 0;
   if (now() - last < cfg.DEDUP_MS) { funnel.dup += 1; return; }
@@ -38,19 +38,11 @@ function pushText(user, text) {
   appendFeed({ id: stats.seq, ts: now(), u: user, t, k: 'chat' });
 }
 
-// DOM 路径：拿到「用户名：内容」的原始串，剥前缀、丢系统提示，再进 pushText
-function push(raw) {
-  const p = filter.clean(raw);
-  if (!p) { funnel.rule += 1; return; }
-  pushText(p.user, p.text);
-}
-
-// 弹幕流路径：一次 WS 帧里解出的每条聊天
+// 一次 WS 帧里解出的每条聊天
 function onWsChat(d) {
   if (!runtime.active) return; // 点了「停止抓弹幕」就只旁听不记录
-  runtime.lastWsTs = now();
   funnel.page += 1;
-  pushText(d.user, d.text); // 这里的消息本身就是聊天，不用再过 clean() 的规则
+  pushText(d.user, d.text); // 解出来的就是聊天，不用再猜系统提示
 }
 
 // 用 CDP 的 Network 域旁听页面里的 WebSocket 弹幕流，跟面板开没开、是不是全屏都无关
@@ -59,6 +51,9 @@ function attachWs(conn) {
     if (m.method !== 'Network.webSocketFrameReceived') return;
     const r = m.params && m.params.response;
     if (!r || r.opcode !== 2 || !r.payloadData) return;
+    // 任何二进制帧都算"流还在"：安静的房间没有聊天，但心跳/统计帧照样来。
+    // 只看聊天帧的话，没人说话 15 秒就会被误判成断流
+    runtime.lastFrameTs = now();
     for (const d of pb.decodeFrame(r.payloadData)) onWsChat(d);
   });
   conn.send('Network.enable', {}).catch(() => {});
@@ -75,7 +70,7 @@ async function connectTo(page) {
   runtime.conn = c;
   runtime.connPage = page.id;
   runtime.lastUrl = '';        // 换新页面，URL 指纹清零，让主循环重新识别房间
-  runtime.lastWsTs = 0;        // 弹幕流时间戳清零，避免误判成「上个间还在流」
+  runtime.lastFrameTs = 0;     // 流时间戳清零，避免误判成「上个间还在流」
   return true;
 }
 
@@ -120,7 +115,7 @@ async function loop() {
       }
 
       if (runtime.conn && runtime.conn.alive && runtime.active) {
-        const r = await cdp.ev(runtime.conn, cfg.readExpr(cfg.SEL));
+        const r = await cdp.ev(runtime.conn, cfg.readExpr());
 
         if (r) {
           // 用户切走了当前标签页（visibilityState=hidden）：连续隐藏超过 2 秒，
@@ -148,24 +143,20 @@ async function loop() {
           state.height = (r.meta && r.meta.h) || 0;
           state.quality = (r.meta && r.meta.quality) || '';
 
-          // 有 WebSocket 弹幕在流，就以它为准：DOM 那套一律不读，
-          // 免得同一句话从两条路各算一次。房间号/弹幕面板有没有都不影响
-          const wsAlive = now() - runtime.lastWsTs < cfg.WS_IDLE_MS;
-          state.source = wsAlive ? 'ws' : 'dom';
-          if (wsAlive) {
+          // 弹幕只从 WebSocket 流来：有帧就是流在线，没帧就是还没接上。
+          // 房间号只用来显示和判断"有没有进直播间"，跟能不能读到弹幕无关
+          const streamAlive = now() - runtime.lastFrameTs < cfg.WS_IDLE_MS;
+          state.source = 'ws';
+          state.ok = streamAlive;
+          if (streamAlive) {
             state.phase = 'reading';
             state.note = '';
-            state.ok = true;
-          } else if (!r.hasChat && !r.room) {
+          } else if (r.room) {
+            state.phase = 'waiting-stream';
+            state.note = '已进入直播间，等弹幕流接入（刷新一下页面会重新连）';
+          } else {
             state.phase = 'waiting-room';
             state.note = '还没进直播间，进去后自动开始';
-          } else {
-            state.phase = 'reading';
-            state.note = '';
-            state.ok = true;
-            const fresh = r.fresh || [];
-            funnel.page += fresh.length;
-            for (const t of fresh) push(t);
           }
 
           // 隐藏网页弹幕：页面导航后会被重置。检查是幂等的，2 秒看一眼就够，
@@ -194,8 +185,8 @@ async function loop() {
       writeState();
     }
 
-    // 采样间隔：每轮就是一次 CDP 求值，450ms 在刷屏时容易漏（一条弹幕在页面上活的
-    // 时间比这短就永远看不到）。压到 200ms，CPU 代价很小
+    // 弹幕来一条处理一条（WS 事件驱动），这一轮只刷新房间信息、看可见性、补藏弹幕。
+    // 200ms 是为了切标签页后能快点反应过来，求值本身很便宜
     await sleep(200);
   }
 }
@@ -230,4 +221,4 @@ async function wstest(secs) {
   process.exit(0);
 }
 
-module.exports = { pushText, push, onWsChat, attachWs, attach, reattach, loop, wstest };
+module.exports = { pushText, onWsChat, attachWs, attach, reattach, loop, wstest };

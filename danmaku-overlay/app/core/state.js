@@ -21,7 +21,9 @@ console.log = (...a) => {
 };
 
 const stats = { total: 0, seq: 0, rate: 0, blocked: 0, startedAt: now() };
-const funnel = { page: 0, dup: 0, rule: 0, kw: 0, kept: 0 };
+// 漏斗：弹幕流一共解出多少条聊天、多少被重复/关键词吃掉、最后留下多少。
+// 少了"系统规则"这一层 —— 送礼/进场/点赞按 protobuf 的 method 直接不进这条管道
+const funnel = { page: 0, dup: 0, kw: 0, kept: 0 };
 const state = {
   ok: false,
   phase: 'starting',
@@ -36,8 +38,8 @@ const state = {
   danmakuTotal: 0,
   rate: 0,
   blocked: 0,
-  funnel: { page: 0, dup: 0, rule: 0, kw: 0, kept: 0 },
-  source: '', // 弹幕从哪来的：ws=弹幕流，dom=网页元素
+  funnel: { page: 0, dup: 0, kw: 0, kept: 0 },
+  source: 'ws', // 弹幕只有一个来源：WebSocket 弹幕流
   hidden: !cfg.KEEP_PAGE_DANMAKU,
   updated: 0,
   note: '',
@@ -57,7 +59,7 @@ const runtime = {
   conn: null,           // CDP 连接
   connPage: '',
   lastUrl: '',
-  lastWsTs: 0,
+  lastFrameTs: 0,     // 最近一次收到任何 WebSocket 二进制帧的时间（判断流在不在）
   lastFilterSave: 0,
 };
 

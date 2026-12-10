@@ -40,21 +40,21 @@ const BROWSERS = [
 ];
 const PS_EXE = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 
-const DEDUP_MS = 700;          // 同句话在多少毫秒内算重复（挡抖音重渲染）
-const WS_IDLE_MS = 15000;      // 弹幕流多久没动静就退回读 DOM
+const DEDUP_MS = 700;          // 同句话在多少毫秒内算重复（挡抖音重发/重连后的补发）
+const WS_IDLE_MS = 15000;      // 弹幕流多久没有任何帧就认为断流（不是"没说话"，是"没帧"）
 const MAX_KEYWORDS = 50;
 
 // 同屏条数上限。0 = 不设上限，能挂多少条由轨道让位自己决定
 const MAX_ITEMS = { full: 0, half: 0, quarter: 0 };
 const maxItemsFor = (region) => (region in MAX_ITEMS ? MAX_ITEMS[region] : 0);
 
-// 弹幕条目：用语义类名直接选，别依赖容器嵌套层级
-const SEL = '[class~="webcast-chatroom___item"]';
+// 页面上那层弹幕还是要藏掉：小黄鸭只该补干净的画面
 const HIDE_CSS = `[class*="webcast-chatroom"]{visibility:hidden !important}`;
 
-// 读页面：房间信息 + 新弹幕，一次求值搞定，减少往返
-const readExpr = (sel) => `(() => {
-  const out = { url: location.href, title: document.title, vis: document.visibilityState, fresh: [], total: 0, meta: {} };
+// 读页面：只要房间信息（房间号/主播/分辨率/清晰度/可见性）。
+// 弹幕本身不从这里读，只走 WebSocket 弹幕流，见 collector.js
+const readExpr = () => `(() => {
+  const out = { url: location.href, title: document.title, vis: document.visibilityState, meta: {} };
 
   // 抖音有两套地址：live.douyin.com/<房间号>，和 www.douyin.com/follow/live/<房间号>（关注页里嵌的播放器）
   // 后者 pathname 不是 /数字 开头，所以房间号改成从整条 path 里捞第一段 6 位以上数字
@@ -73,17 +73,6 @@ const readExpr = (sel) => `(() => {
     if (hit) out.meta.quality = hit[0];
   }
 
-  // 有弹幕容器就开始读，不要求一定解析出房间号（关注页那套地址的房间号可能取不到）
-  out.hasChat = !!document.querySelector('div[class*="webcast-chatroom___list"]');
-  const nodes = document.querySelectorAll(${JSON.stringify(sel)});
-  if (!window.__dmSeen) window.__dmSeen = new WeakSet();
-  out.total = nodes.length;
-  for (const k of nodes) {
-    if (window.__dmSeen.has(k)) continue;
-    window.__dmSeen.add(k);
-    const t = (k.textContent || '').trim().replace(/\\s+/g, ' ');
-    if (t) out.fresh.push(t.slice(0, 160));
-  }
   return out;
 })()`;
 
@@ -133,7 +122,7 @@ module.exports = {
   ROOT, args, flag, opt,
   RUNTIME, STATE_FILE, FEED_FILE, CFG_FILE, FILTER_FILE, OVERLAY_STATS_FILE,
   PORT, PROFILE, UI, UI_PORT, KEEP_PAGE_DANMAKU, UI_HTML, OVERLAY_SCRIPT,
-  BROWSERS, PS_EXE, SEL, readExpr, hideExpr,
+  BROWSERS, PS_EXE, readExpr, hideExpr,
   DEDUP_MS, WS_IDLE_MS, MAX_KEYWORDS, MAX_ITEMS, maxItemsFor,
   loadOverlayCfg, loadKeywords,
 };

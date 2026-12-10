@@ -7,7 +7,7 @@
 > `server.js` 按职责拆成 `app/core/` + `app/ui/` 下多个模块，bat 移入 `bin/`、验证脚本移入 `tools/probe/`。
 > 本文记录的历史路径与文件名反映当时状态，与当前结构不一定一致。
 
-更新：2026-12-09
+更新：2026-12-10
 
 历史位置：`dyget/弹幕叠加/`。2026-12-09 按用户要求清掉了旧的 mpv 播放线
 （`dyget.js`、`mpv/`、`启动.bat`、`操作卡.html`、旧浏览器配置），现在 `dyget/` 下只剩这一个目录。
@@ -603,3 +603,49 @@ git push -u origin main
 
 验证方式：`git ls-remote origin refs/heads/main` 的哈希要和 `git rev-parse HEAD` 一致。
 这次两边都是 `bbe85e4fd539124144352042879405bcc4411810`。
+
+## 二十、删掉 DOM 兜底，弹幕只从 WebSocket 流来（2026-12-10 19:25）
+
+用户要求：兜底那套删掉，只留主方法。
+
+理由不只是"少一条路"：DOM 读的是**渲染结果**，聊天面板收起、F11 全屏、页面换布局都会让它失效；
+而 WS 是播放器建的，跟面板无关。两套并存还带来两个长期成本 —— 同一句话可能从两条路各算一次
+（靠 `if (wsAlive)` 压着）、以及大量为 DOM 文本猜系统提示的正则。
+
+### 删了什么
+
+| 位置 | 删除 |
+|---|---|
+| `collector.js` | `push()`（DOM 原始串入口）、主循环里的 DOM 分支、`funnel.rule` 计数 |
+| `config.js` | `SEL`（`[class~="webcast-chatroom___item"]`）、`readExpr` 里的 `nodes`/`__dmSeen`/`fresh`/`total`/`hasChat` |
+| `filter.js` | `clean()`、`SYS_PATTERNS`、`SYS_NO_COLON`（整套"这句是系统提示还是人话"的猜测） |
+| `server.js` | `selftest()` 与 `--selftest` 入口（它测的就是上面那些规则） |
+| `state.js` | `funnel.rule`、`source` 恒为 `ws`、`lastWsTs` → `lastFrameTs` |
+| `control.html` | 漏斗文案去掉"系统规则丢"，`PHASE` 加 `waiting-stream` |
+
+保留：`hideExpr`（网页弹幕还是得藏掉，小黄鸭要干净画面）、关键词过滤、去重、漏斗、弹幕窗。
+
+### 两个必须跟着改的语义
+
+1. **"流在不在"改成看帧，不看聊天。** 原来 `lastWsTs` 只在解出聊天时更新，安静的房间 15 秒没人
+   说话就会被判成断流；以前有 DOM 兜底能接住，现在会直接零弹幕。改成任何 `opcode === 2` 的
+   WS 二进制帧都刷新 `lastFrameTs`（心跳、统计帧也算），只有真正没帧了才 `waiting-stream`。
+   `state.ok` 也跟着 `streamAlive` 走。
+2. **状态机少一档。** 有房间号但没帧 → `waiting-stream`（"已进入直播间，等弹幕流接入"）；
+   连房间号都没有 → `waiting-room`。以前那种"有房间号就进 reading"不再成立。
+
+### 验证
+
+- `node --check` 过全部 10 个 js 模块
+- 隔离实例 `node app/server.js --runtime runtime/test --port 9222` 跑 12 秒（真实直播间
+  王浩宇Whys）：`phase=reading`、`source=ws`、解出 123 条、`funnel {page:123, dup:0, kw:0, kept:123}`，
+  `danmaku.jsonl` 123 行、内容全是纯聊天
+- `node app/server.js --wstest 3`：3 秒解出 18 条，protobuf 通道没被改坏
+- 测试产物 `runtime/test`、`runtime/test-run.log` 已删；生产 `runtime/` 没动
+
+### 代价（明确写下来）
+
+- **没有兜底了。** 抖音哪天改 protobuf 字段号，采集就是零弹幕，只能靠 `--wstest` 发现后改
+  `decodeFrame()`。以前那 15 秒回退到 DOM 的保险已经没有了。
+- `tools/probe/probe-danmaku.js` 留着了，但它只用于排查（看 `visibilityState` 有没有被节流），
+  不是生产路径，文件头已注明。

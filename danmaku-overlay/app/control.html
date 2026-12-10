@@ -184,7 +184,7 @@
 <script>
 const PHASE = {
   starting:'启动中', idle:'待机', attached:'已接入', 'no-page':'找不到页面',
-  'waiting-room':'等待进入直播间', reading:'正在读取', error:'出错'
+  'waiting-room':'等待进入直播间', 'waiting-stream':'等待弹幕流', reading:'正在读取', error:'出错'
 };
 
 const $ = (id) => document.getElementById(id);
@@ -242,11 +242,11 @@ function paint(s){
   renderFilter(s.filter);
 
   // 采集漏斗：页面冒出多少、卡在哪一层、最后留下多少
+  // 采集漏斗：流里解出多少、卡在哪一层、最后留下多少
   const f = st.funnel || {};
-  const src = st.source === 'ws' ? '弹幕流' : st.source === 'dom' ? '网页元素' : '—';
   $('s-funnel').textContent =
-    `采集漏斗（${src}）：页面冒出 ${f.page || 0} 条 → 留下 ${f.kept || 0} 条` +
-    `（重复 ${f.dup || 0}，系统规则丢 ${f.rule || 0}，关键词丢 ${f.kw || 0}）`;
+    `采集漏斗：弹幕流解出 ${f.page || 0} 条 → 留下 ${f.kept || 0} 条` +
+    `（重复 ${f.dup || 0}，关键词丢 ${f.kw || 0}）`;
 
   // 弹幕窗自己报的数：抓到不等于放出来了，这里能看出显示端有没有偷偷丢
   const ov = s.overlayStats;

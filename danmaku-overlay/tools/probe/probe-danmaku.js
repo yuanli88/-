@@ -2,9 +2,12 @@
 'use strict';
 
 /*
-  probe-danmaku.js - 弹幕读取验证（验证第 3 步）
+  probe-danmaku.js - 弹幕读取验证（排查用，不是生产路径）
 
-  不问抖音协议、不抓包，只通过已有的 Edge 调试通道（CDP）读页面 DOM：
+  采集端已经只走 WebSocket 弹幕流，不再读 DOM。这个脚本留着是为了排查：
+  页面被小黄鸭盖住后 visibilityState 有没有变成 hidden（变了就可能被浏览器节流）。
+
+  实现上不问抖音协议、不抓包，只通过已有的 Edge 调试通道（CDP）读页面 DOM：
   给弹幕容器里每个新出现的节点打标记，只把没见过的吐出来。
 
   两种模式：

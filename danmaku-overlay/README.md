@@ -35,8 +35,8 @@ danmaku-overlay/
 │   │   ├── state.js         共享状态、日志 ring、落盘
 │   │   ├── cdp.js           Edge/Chrome 调试通道（连接、启动、求值）
 │   │   ├── protobuf.js      抖音弹幕帧解码（纯函数）
-│   │   ├── filter.js        文本清洗规则 + 关键词过滤
-│   │   ├── collector.js     采集漏斗、WS/DOM 两条路径、主循环
+│   │   ├── filter.js        关键词过滤（只剩用户自己加的词）
+│   │   ├── collector.js     采集漏斗、弹幕流旁听、主循环
 │   │   └── overlay.js       弹幕窗进程起停 + 统计回报
 │   └── ui/                  控制台 HTTP 层
 │       ├── api.js           路由与状态快照
@@ -44,11 +44,11 @@ danmaku-overlay/
 ├── tools/
 │   ├── pin.ps1              窗口置顶 + 穿透工具
 │   └── probe/               验证/调试脚本（非日常使用）
-│       ├── probe-danmaku.js 弹幕读取验证
+│       ├── probe-danmaku.js DOM / 可见性排查（非生产路径）
 │       ├── probe-win.ps1    窗口层级验证
 │       └── test-overlay.ps1 覆盖测试
 ├── docs/
-│   └── CHANGELOG.md         开发记录（19 节迭代历史）
+│   └── CHANGELOG.md         开发记录（20 节迭代历史）
 └── README.md                本文件
 ```
 
@@ -59,12 +59,15 @@ danmaku-overlay/
 - `runtime/state.json` — 每秒覆盖写，整体状态
 - `runtime/danmaku.jsonl` — 只追加，新弹幕 `{id, ts, u, t, k}`
 
+弹幕只有一条来源：CDP 旁听页面里播放器建的 WebSocket 弹幕流（protobuf 解码，只留
+`WebcastChatMessage`）。不读网页 DOM —— 聊天面板收起、F11 全屏都会让 DOM 节点消失。
+断流时状态停在「等待弹幕流」，不猜别的地方。
+
 控制台从 `/api/state` 拉状态；弹幕窗每 3 秒写 `runtime/overlay-stats.json` 回报屏上条数/队列/丢弃数。
 
 ## 开发命令
 
 ```bash
-node app/server.js --selftest        # 过滤规则自检（不需浏览器）
 node app/server.js --wstest 8        # 旁听 8 秒弹幕流，验证 protobuf 还能解码
 node --check app/core/collector.js   # 单文件语法检查
 ```
@@ -87,5 +90,6 @@ node --check app/core/collector.js   # 单文件语法检查
 
 - 控制台若以「无控制台」方式启动（如 `node ... > file 2>&1 &`），`danmaku-dib.ps1` 会以代码 5 静默退出；用 bat（`start /min cmd /c`）启动正常。
 - 根目录 `控制中心.bat` 用 `start /B cmd /c node ... > runtime\server.log 2>&1` 后台起服务：bat 秒退、不留 cmd 窗，日志在 `runtime/server.log`。重复双击靠 `netstat` 检测 8787 端口，不会起第二个服务；服务用控制网页的「退出控制端」关闭。
-- protobuf 字段号是抖音的实现细节，哪天改了要用 `--wstest` 第一时间发现；解不出会空着，15 秒后自动退回读 DOM，不会把采集搞死。
+- protobuf 字段号是抖音的实现细节，哪天改了要用 `--wstest` 第一时间发现；解不出就空着，
+  控制台会停在「等待弹幕流」。现在没有 DOM 兜底了，字段号对不上就是零弹幕。
 - 调试时不要删正在被弹幕层读取的 `runtime/danmaku.jsonl`，否则读文件异常会关掉窗口（脚本已有 try/catch 兜底，但仍应避免）。

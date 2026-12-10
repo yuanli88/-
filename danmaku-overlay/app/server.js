@@ -19,7 +19,6 @@
     node app/server.js --port 9222      指定调试端口
     node app/server.js --ui-port 8787   指定控制台端口
     node app/server.js --keep-danmaku   不隐藏网页弹幕（默认会隐藏）
-    node app/server.js --selftest       过滤规则自检
     node app/server.js --wstest 8       旁听 8 秒弹幕流，验证还能不能读
 */
 
@@ -82,55 +81,10 @@ async function main() {
   await collector.loop();
 }
 
-// 过滤规则自检：node app/server.js --selftest
-function selftest() {
-  const filter = require('./core/filter');
-  const { runtime } = require('./core/state');
-  const samples = [
-    '小林：这波操作可以',
-    '阿杰：666',
-    '橙子：好',
-    '橙子等5人来了',
-    '夜行 来了',
-    '啊这来了',
-    '小明：为主播点赞了',
-    '老王：送出了小心心',
-    '糖糖：赠送了玫瑰',
-    'K：关注了主播',
-    '一一：加入了粉丝团',
-    '二二：升级为 10 级粉丝',
-    '欢迎来到直播间，抖音严禁未成年人直播',
-    '小林：我来了',
-    '小林：3：2 赢了',
-    '泽小屿等57人在说 点关注+新赛季刀皮十连发5',
-    '泽小屿等57人在说  666',
-    '用户8181099467782 为主播加了 10分',
-    '用户8181099467782 为主播送了 5个棒棒糖',
-    '小林：这把加了10分',
-    '小林：我为主播加了10分',
-    '小明等5人在说 我这把加了10分',
-  ];
-  let kept = 0;
-  let kwHit = 0;
-  for (const s of samples) {
-    const p = filter.clean(s);
-    if (p) kept += 1;
-    const kw = p ? filter.matchKeyword(p.text) : null;
-    if (kw) kwHit += 1;
-    console.log((p ? '保留  ' : '丢弃  ') + s + (p ? '   →   ' + p.text : '') + (kw ? `   [关键词「${kw.k}」会拦掉]` : ''));
-  }
-  console.log(`\n共 ${samples.length} 条，保留 ${kept} 条，丢弃 ${samples.length - kept} 条`);
-  console.log(`自定义关键词 ${runtime.keywords.length} 个${runtime.keywords.length ? '：' + runtime.keywords.map((x) => x.k).join('、') : ''}`);
-  if (runtime.keywords.length) console.log(`上面样例里会被关键词再拦掉 ${kwHit} 条`);
-  process.exit(0);
-}
-
 process.on('SIGINT', () => process.exit(0));
 process.on('SIGTERM', () => process.exit(0));
 
-if (cfg.flag('selftest')) {
-  selftest();
-} else if (cfg.flag('wstest')) {
+if (cfg.flag('wstest')) {
   // 这里只是旁听，别顺手把 main() 也跑起来，否则会写 state/danmaku 文件
   const secs = Number(cfg.opt('wstest', 8)) || 8;
   collector.wstest(secs);
