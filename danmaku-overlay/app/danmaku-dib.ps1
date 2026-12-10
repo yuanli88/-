@@ -29,6 +29,8 @@ Add-Type -AssemblyName System.Drawing
 $root = Split-Path -Parent $PSScriptRoot
 $feed = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\runtime\danmaku.jsonl'))
 $statsFile = Join-Path $root 'runtime\overlay-stats.json'
+# 透明度不重启窗口：弹幕窗运行时轮询这个文件，控制中心改一下这里就跟着变
+$cfgFile = Join-Path $root 'runtime\overlay-config.json'
 
 
 # 渲染器放在 .cs 里单独编译：源码带中文字面量和省略号，走 Add-Type 的字符串通道会被
@@ -36,4 +38,4 @@ $statsFile = Join-Path $root 'runtime\overlay-stats.json'
 Add-Type -Path (Join-Path $PSScriptRoot 'DibOverlay.cs') -ReferencedAssemblies 'System.Drawing'
 
 [DibOverlay]::Run($FontSize, $Speed, $MaxItems, $Opacity, $Margin, $Region,
-  [bool]$Demo, $DemoInterval, [bool]$Stats, $feed, $statsFile)
+  [bool]$Demo, $DemoInterval, [bool]$Stats, $feed, $statsFile, $cfgFile)

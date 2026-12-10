@@ -99,7 +99,7 @@ public class DibOverlay
     // ---------------- 配置 ----------------
     int fontSize, maxItems, margin, winW, winH, laneCount, laneH;
     double speed, opacity;
-    string region, feedPath, statsPath;
+    string region, feedPath, statsPath, cfgPath;
     bool demo, wantStats;
     int demoInterval;
 
@@ -124,7 +124,7 @@ public class DibOverlay
     int dropQueue, dropOld;
     long feedPos;
     bool feedPrimed;   // 首次轮询要把位置跳到文件末尾，见 PollFeed
-    double lastPollMs, lastAdmitMs, lastStatsMs, lastDemoMs, lastTickMs;
+    double lastPollMs, lastAdmitMs, lastStatsMs, lastDemoMs, lastTickMs, lastCfgMs;
     long frames;
     Stopwatch sw;
     volatile bool running = true;
@@ -136,13 +136,13 @@ public class DibOverlay
     // =============== 入口 ===============
     public static void Run(int fontSize, double speed, int maxItems, double opacity, int margin,
                            string region, bool demo, int demoInterval, bool wantStats,
-                           string feedPath, string statsPath)
+                           string feedPath, string statsPath, string cfgPath)
     {
         var o = new DibOverlay();
         o.fontSize = fontSize; o.speed = speed; o.maxItems = maxItems;
         o.opacity = opacity; o.margin = margin; o.region = region;
         o.demo = demo; o.demoInterval = demoInterval; o.wantStats = wantStats;
-        o.feedPath = feedPath; o.statsPath = statsPath;
+        o.feedPath = feedPath; o.statsPath = statsPath; o.cfgPath = cfgPath;
         o.RunCore();
     }
 
@@ -288,6 +288,9 @@ public class DibOverlay
             if (demo) MakeDemo(nowMs); else PollFeed();
         }
         if (nowMs - lastAdmitMs >= 70) { lastAdmitMs = nowMs; AdmitAll(); }
+        // 透明度是控制中心拖滑块改的，读文件跟着变就行 —— 不用重启窗口，
+        // 否则屏上正在飘的弹幕会被清掉，而且弹幕窗会从文件末尾重新接、中间几条就没了
+        if (nowMs - lastCfgMs >= 500) { lastCfgMs = nowMs; PollOpacity(); }
         // 统计文件无条件写：控制中心靠它显示"屏上/排队/丢了几条"。
         // 以前挂在 -Stats 上，而控制中心起弹幕窗时不传这个参数，结果面板一直是空的
         if (nowMs - lastStatsMs >= 3000) { lastStatsMs = nowMs; WriteStats(); }
@@ -633,6 +636,47 @@ public class DibOverlay
         return null;
     }
 
+    // 从 overlay-config.json 读透明度。这是唯一一个不用重启就能改的显示参数：
+    // 控制中心写文件，这里每 500ms 读一次，Present() 里 SourceConstantAlpha 立刻跟上
+    void PollOpacity()
+    {
+        if (string.IsNullOrEmpty(cfgPath)) return;
+        try {
+            if (!File.Exists(cfgPath)) return;
+            double? v = JsonNumber(File.ReadAllText(cfgPath, Encoding.UTF8), "opacity");
+            if (v == null) return;
+            opacity = Math.Max(0.2, Math.Min(1.0, v.Value));   // 下限跟 config.js 的 OPACITY_MIN 一致
+        } catch {
+            // 正被控制端写入时可能读到半个文件，保持当前值，下次轮询再试
+        }
+    }
+
+    // 取一个数字字段。规则同 JsonField：只认 数字 / 小数点 / 正负号 / 指数，
+    // 读到别的字符就停 —— 配置文件是我们自己写的，不需要通用 JSON 解析
+    static double? JsonNumber(string json, string key)
+    {
+        string pat = "\"" + key + "\"";
+        int i = json.IndexOf(pat, StringComparison.Ordinal);
+        if (i < 0) return null;
+        i += pat.Length;
+        while (i < json.Length && (json[i] == ' ' || json[i] == '\t')) i++;
+        if (i >= json.Length || json[i] != ':') return null;
+        i++;
+        while (i < json.Length && (json[i] == ' ' || json[i] == '\t')) i++;
+        int start = i;
+        while (i < json.Length) {
+            char c = json[i];
+            if ((c >= '0' && c <= '9') || c == '.' || c == '-' || c == '+' || c == 'e' || c == 'E') { i++; continue; }
+            break;
+        }
+        if (i == start) return null;
+        double d;
+        if (!double.TryParse(json.Substring(start, i - start), System.Globalization.NumberStyles.Float,
+                             System.Globalization.CultureInfo.InvariantCulture, out d)) return null;
+        if (double.IsNaN(d) || double.IsInfinity(d)) return null;
+        return d;
+    }
+
     void MakeDemo(double nowMs)
     {
         if (nowMs - lastDemoMs < demoInterval) return;
@@ -652,10 +696,11 @@ public class DibOverlay
             for (int i = 0; i < items.Count; i++) lanes.Add(items[i].Lane);
             int queued;
             lock (queueLock) queued = queue.Count;
+            string opStr = opacity.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
             string json = string.Format(
-                "{{\"onscreen\":{0},\"queued\":{1},\"lanes\":{2},\"lanesUsed\":{3},\"dropQueue\":{4},\"dropOld\":{5},\"fps\":{6:N1},\"region\":\"{7}\",\"renderer\":\"dib\",\"at\":{8}}}",
+                "{{\"onscreen\":{0},\"queued\":{1},\"lanes\":{2},\"lanesUsed\":{3},\"dropQueue\":{4},\"dropOld\":{5},\"fps\":{6:N1},\"region\":\"{7}\",\"renderer\":\"dib\",\"opacity\":{9},\"at\":{8}}}",
                 items.Count, queued, laneCount, lanes.Count, dropQueue, dropOld,
-                frames / 3.0, region, DateTimeOffset.Now.ToUnixTimeSeconds());
+                frames / 3.0, region, DateTimeOffset.Now.ToUnixTimeSeconds(), opStr);
             File.WriteAllText(statsPath, json, new UTF8Encoding(false));
             double fps = frames / 3.0;
             frames = 0;   // 不管打不打屏，都得清零，否则这个数会一路累加到没意义

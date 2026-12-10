@@ -70,18 +70,31 @@ function startUi() {
           const region = ['full', 'half', 'quarter'].includes(body.region) ? body.region : runtime.overlayCfg.region;
           let fontSize = Number(body.fontSize);
           fontSize = Number.isFinite(fontSize) ? Math.min(60, Math.max(18, Math.round(fontSize))) : runtime.overlayCfg.fontSize;
+          let opacity = Number(body.opacity);
+          opacity = Number.isFinite(opacity) && opacity > 0
+            ? cfg.clampOpacity(opacity)
+            : runtime.overlayCfg.opacity;
 
+          // 区域和字号是弹幕窗的启动参数，变了得重启；透明度是弹幕窗每 0.5 秒自己读文件的，
+          // 所以它变了不算 changed —— 拖动滑块时不该把正在飘的弹幕全清掉
           const changed = region !== runtime.overlayCfg.region || fontSize !== runtime.overlayCfg.fontSize;
+          const opacityChanged = opacity !== runtime.overlayCfg.opacity;
           runtime.overlayCfg.region = region;
           runtime.overlayCfg.fontSize = fontSize;
-          saveCfg();
+          runtime.overlayCfg.opacity = opacity;
+          if (changed || opacityChanged) saveCfg();
 
-          // 弹幕窗是启动时读参数的，正在跑就重启一次让它生效
           if (changed && runtime.overlay) {
             overlay.stopOverlay();
             overlay.startOverlay();
             console.log(`显示的设置改了：区域 ${region}，字号 ${fontSize}，弹幕窗已重启`);
             return json(res, 200, { ok: true, note: '已应用，弹幕窗重启了', cfg: runtime.overlayCfg });
+          }
+          if (opacityChanged && runtime.overlay) {
+            return json(res, 200, { ok: true, note: `透明度 ${Math.round(opacity * 100)}%（即时生效）`, cfg: runtime.overlayCfg });
+          }
+          if (opacityChanged) {
+            return json(res, 200, { ok: true, note: `透明度 ${Math.round(opacity * 100)}%，开弹幕窗时生效`, cfg: runtime.overlayCfg });
           }
           return json(res, 200, { ok: true, note: changed ? '已保存，开弹幕窗时生效' : '没有变化', cfg: runtime.overlayCfg });
         }

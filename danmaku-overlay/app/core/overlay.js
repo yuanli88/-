@@ -27,6 +27,7 @@ function startOverlay(extraArgs) {
   const argv = ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', cfg.OVERLAY_SCRIPT,
     '-Region', runtime.overlayCfg.region,
     '-FontSize', String(runtime.overlayCfg.fontSize),
+    '-Opacity', String(runtime.overlayCfg.opacity),
     '-MaxItems', String(cfg.maxItemsFor(runtime.overlayCfg.region)),
   ].concat(extraArgs || []);
   const p = spawn(cfg.PS_EXE, argv, { windowsHide: false });
@@ -54,7 +55,7 @@ function startOverlay(extraArgs) {
     runtime.overlay = null;
     console.log(`弹幕窗起不来：${e.message}`);
   });
-  console.log('弹幕窗已启动');
+  console.log(`弹幕窗已启动（区域 ${runtime.overlayCfg.region}，字号 ${runtime.overlayCfg.fontSize}，透明度 ${Math.round(runtime.overlayCfg.opacity * 100)}%）`);
   return { ok: true, note: '已启动' };
 }
 

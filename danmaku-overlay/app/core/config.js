@@ -86,13 +86,19 @@ const hideExpr = `(() => {
   return true;
 })()`;
 
-// 弹幕窗显示参数：区域 + 字号。启动时从 runtime 读回来，改了要重启弹幕窗才生效
+// 弹幕窗显示参数：区域 + 字号 + 透明度。启动时从 runtime 读回来。
+// 区域和字号是启动参数，改了要重启弹幕窗；透明度由弹幕窗自己轮询这个文件，改完立刻生效
+const OPACITY_MIN = 0.2;       // 再低就基本看不清了，留个下限免得调成"看不见"
+const OPACITY_MAX = 1;
+const clampOpacity = (v) => Math.min(OPACITY_MAX, Math.max(OPACITY_MIN, Math.round(v * 100) / 100));
+
 function loadOverlayCfg() {
-  const cfg = { region: 'full', fontSize: 30 };
+  const cfg = { region: 'full', fontSize: 30, opacity: 0.95 };
   try {
     const saved = JSON.parse(fs.readFileSync(CFG_FILE, 'utf8'));
     if (['full', 'half', 'quarter'].includes(saved.region)) cfg.region = saved.region;
     if (Number.isFinite(saved.fontSize)) cfg.fontSize = saved.fontSize;
+    if (Number.isFinite(saved.opacity)) cfg.opacity = clampOpacity(saved.opacity);
   } catch {}
   return cfg;
 }
@@ -124,5 +130,6 @@ module.exports = {
   PORT, PROFILE, UI, UI_PORT, KEEP_PAGE_DANMAKU, UI_HTML, OVERLAY_SCRIPT,
   BROWSERS, PS_EXE, readExpr, hideExpr,
   DEDUP_MS, WS_IDLE_MS, MAX_KEYWORDS, MAX_ITEMS, maxItemsFor,
+  OPACITY_MIN, OPACITY_MAX, clampOpacity,
   loadOverlayCfg, loadKeywords,
 };

@@ -58,6 +58,7 @@
     background:var(--cyan); border:0; cursor:pointer;
   }
   .num{color:var(--cyan); font-variant-numeric:tabular-nums; width:30px; font-size:15px}
+  #op-val{width:44px}
   .tip{color:var(--dim); font-size:12px}
 
   input[type=text]{
@@ -161,6 +162,12 @@
       <span class="num" id="fs-val">30</span>
       <span class="tip">松手后生效，弹幕窗会重启一下</span>
     </div>
+    <div class="row">
+      <span class="k">透明度</span>
+      <input type="range" id="op" min="20" max="100" step="5" value="95">
+      <span class="num" id="op-val">95%</span>
+      <span class="tip">拖动立刻生效，不用重启弹幕窗</span>
+    </div>
   </section>
 
   <section class="kf">
@@ -198,7 +205,7 @@ function toast(msg){
   t._h = setTimeout(() => t.classList.remove('show'), 2200);
 }
 
-async function post(path, body){
+async function post(path, body, silent){
   try{
     const r = await fetch(path, {
       method:'POST',
@@ -206,10 +213,10 @@ async function post(path, body){
       body: body ? JSON.stringify(body) : undefined,
     });
     const j = await r.json();
-    if (j.note) toast(j.note);
+    if (j.note && !silent) toast(j.note);
     await refresh();
   }catch(e){
-    toast('请求失败：' + e.message);
+    if (!silent) toast('请求失败：' + e.message);
   }
 }
 
@@ -236,6 +243,12 @@ function paint(s){
     if (document.activeElement !== fs) {
       fs.value = cfg.fontSize;
       $('fs-val').textContent = cfg.fontSize;
+    }
+    const op = $('op');
+    if (document.activeElement !== op) {
+      const pct = Math.round((Number.isFinite(cfg.opacity) ? cfg.opacity : 0.95) * 100);
+      op.value = pct;
+      $('op-val').textContent = pct + '%';
     }
   }
 
@@ -354,7 +367,7 @@ async function refresh(){
 
 $('b-open').onclick = () => post('/api/open-browser');
 
-// 显示设置：区域三档、字号滑块。改动会发给控制端，正在跑就重启弹幕窗
+// 显示设置：区域三档、字号滑块、透明度滑块。区域和字号改了会重启弹幕窗，透明度即时生效
 let cfgBusy = false;
 async function applyCfg(patch){
   if (cfgBusy) return;
@@ -371,6 +384,25 @@ $('regions').onclick = (e) => {
 
 $('fs').oninput = () => { $('fs-val').textContent = $('fs').value; };
 $('fs').onchange = () => { applyCfg({ fontSize: Number($('fs').value) }); };
+
+// 透明度：弹幕窗 500ms 读一次 overlay-config.json，所以拖的时候就能看到变化。
+// 请求串成一条链，保证按拖动顺序落地；静默发送是不想让每次拖动都弹一个提示
+let opTimer = 0;
+let opChain = Promise.resolve();
+function pushOpacity(){
+  const v = Number($('op').value) / 100;
+  opChain = opChain.then(() => post('/api/overlay/config', { opacity: v }, true)).catch(() => {});
+}
+$('op').oninput = () => {
+  $('op-val').textContent = $('op').value + '%';
+  clearTimeout(opTimer);
+  opTimer = setTimeout(pushOpacity, 120);
+};
+$('op').onchange = () => {
+  clearTimeout(opTimer);
+  $('op-val').textContent = $('op').value + '%';
+  pushOpacity();
+};
 $('b-start').onclick = () => post(snap && snap.active ? '/api/stop' : '/api/start');
 $('b-overlay').onclick = () => post(snap && snap.overlay ? '/api/overlay/stop' : '/api/overlay/start');
 $('b-stop').onclick = async () => {
