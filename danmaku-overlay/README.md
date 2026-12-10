@@ -86,5 +86,6 @@ node --check app/core/collector.js   # 单文件语法检查
 ## 环境敏感点
 
 - 控制台若以「无控制台」方式启动（如 `node ... > file 2>&1 &`），`danmaku-dib.ps1` 会以代码 5 静默退出；用 bat（`start /min cmd /c`）启动正常。
+- 根目录 `控制中心.bat` 用 `start /B cmd /c node ... > runtime\server.log 2>&1` 后台起服务：bat 秒退、不留 cmd 窗，日志在 `runtime/server.log`。重复双击靠 `netstat` 检测 8787 端口，不会起第二个服务；服务用控制网页的「退出控制端」关闭。
 - protobuf 字段号是抖音的实现细节，哪天改了要用 `--wstest` 第一时间发现；解不出会空着，15 秒后自动退回读 DOM，不会把采集搞死。
 - 调试时不要删正在被弹幕层读取的 `runtime/danmaku.jsonl`，否则读文件异常会关掉窗口（脚本已有 try/catch 兜底，但仍应避免）。

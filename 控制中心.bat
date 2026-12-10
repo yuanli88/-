@@ -3,12 +3,12 @@ setlocal
 cd /d "%~dp0danmaku-overlay"
 title 弹幕控制中心
 
-rem WorkBuddy 自带 Node 不在系统 PATH，Explorer 双击时补进去
+rem 用官方 Node（已入系统 PATH）；兜底补 WorkBuddy 自带的
+set "PATH=C:\Users\001\nodejs;%PATH%"
 for /d %%D in ("%USERPROFILE%\.workbuddy\binaries\node\versions\*") do if exist "%%~D\node.exe" set "PATH=%%~D;%PATH%"
 where node >nul 2>nul
 if errorlevel 1 (
-  echo [错误] 找不到 node 命令。先确认 Node.js 装好了，命令行敲 node -v 能出版本号。
-  echo.
+  echo [错误] 找不到 node 命令。先确认 Node.js 装好了。
   pause
   exit /b 1
 )
@@ -16,11 +16,31 @@ if errorlevel 1 (
 if not exist "app\server.js" goto nofiles
 if not exist "app\control.html" goto nofiles
 
-echo 启动控制端，最小化窗口，日志在那里面
-start "dyget-server" /min cmd /c "chcp 65001 >nul & node app\server.js --ui"
-ping -n 5 127.0.0.1 >nul
+rem 已经在跑就不重复起服务，直接开控制网页
+netstat -ano | findstr ":8787" | findstr "LISTENING" >nul
+if not errorlevel 1 goto openui
 
-rem 优先用 Edge 的 app 模式开独立小窗；独立配置目录，别和抓弹幕那个浏览器混
+rem 后台启动控制端：/B 不开新窗口，日志写到 runtime\server.log
+if not exist "runtime" mkdir "runtime"
+start "dyget-server" /B cmd /c "node app\server.js --ui > runtime\server.log 2>&1"
+
+rem 等控制端起来（最多约 15 秒），轮询端口
+set /a tries=0
+:waitloop
+set /a tries+=1
+netstat -ano | findstr ":8787" | findstr "LISTENING" >nul
+if not errorlevel 1 goto openui
+if %tries% geq 30 goto failed
+ping -n 1 127.0.0.1 >nul
+goto waitloop
+
+:failed
+echo [错误] 控制端没起来，看日志：runtime\server.log
+pause
+exit /b 1
+
+:openui
+rem 优先 Edge app 模式开独立小窗；独立配置目录，不跟抓弹幕的浏览器混
 set "EDGE="
 if exist "%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe" set "EDGE=%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe"
 if not defined EDGE if exist "%ProgramFiles%\Microsoft\Edge\Application\msedge.exe" set "EDGE=%ProgramFiles%\Microsoft\Edge\Application\msedge.exe"
@@ -31,12 +51,7 @@ if defined EDGE (
   start "" http://127.0.0.1:8787
 )
 
-echo.
-echo 控制中心已打开：http://127.0.0.1:8787
-echo 网页里的按钮顺序：打开抖音 - 挑直播间 - 开始抓弹幕 - 打开弹幕窗
-echo 要全停就点网页里的「全部停止」，再点「退出控制端」。
-echo.
-ping -n 4 127.0.0.1 >nul
+rem bat 到此结束，窗口关闭；Node 在后台继续跑
 exit /b 0
 
 :nofiles
