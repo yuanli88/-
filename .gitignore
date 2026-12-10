@@ -2,11 +2,11 @@
 .workbuddy/
 
 # 独立浏览器实例：几百 MB，含登录态与 Cookie，不入库
-dyget/弹幕叠加/edge-profile-*/
-dyget/弹幕叠加/ui-profile/
+danmaku-overlay/edge-profile-*/
+danmaku-overlay/ui-profile/
 
 # 运行期数据：状态快照与弹幕流，每次启动都会重建
-dyget/弹幕叠加/runtime/
+danmaku-overlay/runtime/
 
 # 运行期临时文件
 *.log

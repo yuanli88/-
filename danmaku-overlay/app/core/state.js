@@ -1,0 +1,101 @@
+'use strict';
+
+// 全局共享状态 + 日志 ring + 落盘。
+// 只有一个实例：所有模块 require 的都是同一份对象，语义等同原来的模块级变量。
+
+const fs = require('fs');
+const cfg = require('./config');
+
+const now = () => Date.now();
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// 控制台要显示日志，把输出的最后几百行留一份。在模块加载时就劫持，
+// 保证任何模块后续的 console.log 都进 ring。
+const ring = [];
+const rawLog = console.log.bind(console);
+console.log = (...a) => {
+  const s = a.join(' ');
+  ring.push(s);
+  if (ring.length > 300) ring.shift();
+  rawLog(...a);
+};
+
+const stats = { total: 0, seq: 0, rate: 0, blocked: 0, startedAt: now() };
+const funnel = { page: 0, dup: 0, rule: 0, kw: 0, kept: 0 };
+const state = {
+  ok: false,
+  phase: 'starting',
+  port: cfg.PORT,
+  pageUrl: '',
+  room: '',
+  anchor: '',
+  width: 0,
+  height: 0,
+  quality: '',
+  visibility: '',
+  danmakuTotal: 0,
+  rate: 0,
+  blocked: 0,
+  funnel: { page: 0, dup: 0, rule: 0, kw: 0, kept: 0 },
+  source: '', // 弹幕从哪来的：ws=弹幕流，dom=网页元素
+  hidden: !cfg.KEEP_PAGE_DANMAKU,
+  updated: 0,
+  note: '',
+};
+
+// 控制中心：没点「获取弹幕」之前不读，只保持接入
+const runtime = {
+  stats,
+  funnel,
+  state,
+  rateWindow: [],
+  keywords: cfg.loadKeywords(),
+  overlayCfg: cfg.loadOverlayCfg(),
+  recent: new Map(),    // 去重窗口
+  active: !cfg.UI,
+  overlay: null,        // 弹幕窗进程句柄
+  conn: null,           // CDP 连接
+  connPage: '',
+  lastUrl: '',
+  lastWsTs: 0,
+  lastFilterSave: 0,
+};
+
+function writeState() {
+  state.updated = now();
+  state.danmakuTotal = stats.total;
+  state.rate = stats.rate;
+  state.blocked = stats.blocked;
+  state.funnel = funnel;
+  try {
+    fs.mkdirSync(cfg.RUNTIME, { recursive: true });
+    fs.writeFileSync(cfg.STATE_FILE, JSON.stringify(state, null, 2), 'utf8');
+  } catch {}
+}
+
+function appendFeed(line) {
+  try {
+    fs.mkdirSync(cfg.RUNTIME, { recursive: true });
+    fs.appendFileSync(cfg.FEED_FILE, JSON.stringify(line) + '\n', 'utf8');
+  } catch {}
+}
+
+function saveCfg() {
+  try {
+    fs.mkdirSync(cfg.RUNTIME, { recursive: true });
+    fs.writeFileSync(cfg.CFG_FILE, JSON.stringify(runtime.overlayCfg, null, 2), 'utf8');
+  } catch {}
+}
+
+function saveFilter() {
+  try {
+    fs.mkdirSync(cfg.RUNTIME, { recursive: true });
+    fs.writeFileSync(cfg.FILTER_FILE, JSON.stringify(runtime.keywords, null, 2), 'utf8');
+  } catch {}
+}
+
+module.exports = {
+  now, sleep, ring,
+  stats, funnel, state, runtime,
+  writeState, appendFeed, saveCfg, saveFilter,
+};

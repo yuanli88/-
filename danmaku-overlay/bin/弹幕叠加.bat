@@ -1,6 +1,6 @@
 @echo off
 setlocal
-cd /d "%~dp0"
+cd /d "%~dp0.."
 title 弹幕叠加
 
 echo ================================
@@ -44,7 +44,7 @@ exit /b 0
 
 :nofiles
 echo [错误] 缺文件：app\server.js、app\danmaku-dib.ps1 或 app\DibOverlay.cs 不在本目录下。
-echo        bat 要和 app 文件夹放同一层。
+echo        确认 app 文件夹在项目根目录（与 bin 同级）。
 echo.
 pause
 exit /b 1

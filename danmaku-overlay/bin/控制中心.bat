@@ -1,6 +1,6 @@
 @echo off
 setlocal
-cd /d "%~dp0"
+cd /d "%~dp0.."
 title 弹幕控制中心
 
 where node >nul 2>nul
@@ -24,7 +24,7 @@ if exist "%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe" set "EDGE=%
 if not defined EDGE if exist "%ProgramFiles%\Microsoft\Edge\Application\msedge.exe" set "EDGE=%ProgramFiles%\Microsoft\Edge\Application\msedge.exe"
 
 if defined EDGE (
-  start "" "%EDGE%" --app=http://127.0.0.1:8787 --user-data-dir="%~dp0ui-profile" --no-first-run --no-default-browser-check
+  start "" "%EDGE%" --app=http://127.0.0.1:8787 --user-data-dir="..\ui-profile" --no-first-run --no-default-browser-check
 ) else (
   start "" http://127.0.0.1:8787
 )
@@ -39,7 +39,7 @@ exit /b 0
 
 :nofiles
 echo [错误] 缺文件：app\server.js 或 app\control.html 不在本目录下。
-echo        bat 要和 app 文件夹放同一层。
+echo        确认 app 文件夹在项目根目录（与 bin 同级）。
 echo.
 pause
 exit /b 1

@@ -1,0 +1,90 @@
+# 弹幕叠加（danmaku-overlay）
+
+抖音直播用「小黄鸭」补帧时，网页弹幕会把整屏变化率顶上去导致画面糊。
+本项目把画面和弹幕拆开：小黄鸭只补干净的画面（网页弹幕用 CSS 藏掉），
+我们用一层全屏透明窗口自己画弹幕，盖在小黄鸭输出之上。
+
+> 详细的设计取舍、踩坑记录、历次实测数据见 [`docs/CHANGELOG.md`](docs/CHANGELOG.md)（按时间倒序的开发记录）。
+
+## 快速开始
+
+| 想做什么 | 双击 |
+|---|---|
+| 日常使用（推荐）：起控制端 + 打开控制台网页 | `bin/控制中心.bat` |
+| 老入口：不起控制台，直接采集 + 弹幕层 | `bin/弹幕叠加.bat` |
+| 把任意窗口置顶 + 鼠标穿透 | `bin/钉弹幕窗.bat` |
+
+控制台流程：**打开抖音 → 挑直播间 → 开始抓弹幕 → 打开弹幕窗**，地址 `http://127.0.0.1:8787`。
+弹幕层是全屏透明穿透窗口，点不到，关闭按 `Ctrl+Alt+D`。
+
+## 目录结构
+
+```
+danmaku-overlay/
+├── bin/                     入口脚本（双击这些）
+│   ├── 控制中心.bat
+│   ├── 弹幕叠加.bat
+│   └── 钉弹幕窗.bat
+├── app/
+│   ├── server.js            入口：编排与模式分发
+│   ├── control.html         控制台页面
+│   ├── danmaku-dib.ps1      弹幕窗启动脚本（参数解析 + 编译 + 启动）
+│   ├── DibOverlay.cs        DIB 渲染引擎（C#，纯逻辑）
+│   ├── core/                采集与状态内核
+│   │   ├── config.js        命令行参数、路径常量、页面注入表达式、配置加载
+│   │   ├── state.js         共享状态、日志 ring、落盘
+│   │   ├── cdp.js           Edge/Chrome 调试通道（连接、启动、求值）
+│   │   ├── protobuf.js      抖音弹幕帧解码（纯函数）
+│   │   ├── filter.js        文本清洗规则 + 关键词过滤
+│   │   ├── collector.js     采集漏斗、WS/DOM 两条路径、主循环
+│   │   └── overlay.js       弹幕窗进程起停 + 统计回报
+│   └── ui/                  控制台 HTTP 层
+│       ├── api.js           路由与状态快照
+│       └── http-utils.js    json / readBody
+├── tools/
+│   ├── pin.ps1              窗口置顶 + 穿透工具
+│   └── probe/               验证/调试脚本（非日常使用）
+│       ├── probe-danmaku.js 弹幕读取验证
+│       ├── probe-win.ps1    窗口层级验证
+│       └── test-overlay.ps1 覆盖测试
+├── docs/
+│   └── CHANGELOG.md         开发记录（19 节迭代历史）
+└── README.md                本文件
+```
+
+## 数据流
+
+采集端与弹幕窗是**两个独立进程**，通过 `runtime/` 下的两个文件通信，不直接对话：
+
+- `runtime/state.json` — 每秒覆盖写，整体状态
+- `runtime/danmaku.jsonl` — 只追加，新弹幕 `{id, ts, u, t, k}`
+
+控制台从 `/api/state` 拉状态；弹幕窗每 3 秒写 `runtime/overlay-stats.json` 回报屏上条数/队列/丢弃数。
+
+## 开发命令
+
+```bash
+node app/server.js --selftest        # 过滤规则自检（不需浏览器）
+node app/server.js --wstest 8        # 旁听 8 秒弹幕流，验证 protobuf 还能解码
+node --check app/core/collector.js   # 单文件语法检查
+```
+
+修改 `server.js` 或任一 core 模块后，**已在跑的控制端必须关掉重开**，否则页面和接口还是旧的。
+
+## 编码约束（重要）
+
+这个项目跑在中文 Windows 的 cmd / PowerShell 5.1 上，编码踩过坑，改动时注意：
+
+| 文件类型 | 编码 | 换行 | 原因 |
+|---|---|---|---|
+| `*.bat` | GBK（代码页 936） | CRLF | cmd 按字节偏移定位，LF + 中文会把行切断；不能用编辑器直接改，用脚本按 gbk 读写 |
+| `*.ps1`、`*.cs` | UTF-8 **带 BOM** | CRLF | PS 5.1 读无 BOM 的 UTF-8 按 GBK 解释，中文变乱码；C# 源码里的中文/省略号也会坏 |
+| `*.js`、`*.html`、`*.md` | UTF-8（无 BOM） | CRLF | Node / 浏览器按 UTF-8 读 |
+
+根目录 `.gitattributes` 里配了 `*.bat text eol=crlf`，防止 bat 被写成 LF。
+
+## 环境敏感点
+
+- 控制台若以「无控制台」方式启动（如 `node ... > file 2>&1 &`），`danmaku-dib.ps1` 会以代码 5 静默退出；用 bat（`start /min cmd /c`）启动正常。
+- protobuf 字段号是抖音的实现细节，哪天改了要用 `--wstest` 第一时间发现；解不出会空着，15 秒后自动退回读 DOM，不会把采集搞死。
+- 调试时不要删正在被弹幕层读取的 `runtime/danmaku.jsonl`，否则读文件异常会关掉窗口（脚本已有 try/catch 兜底，但仍应避免）。
