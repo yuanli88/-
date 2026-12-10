@@ -56,7 +56,8 @@ danmaku-overlay/
 │       ├── probe-danmaku.js DOM / 可见性排查（非生产路径）
 │       ├── probe-win.ps1    窗口层级验证
 │       ├── test-overlay.ps1 覆盖测试
-│       └── test-cooldown.js 上屏冷却的时序验证（三层筛选顺序、落盘、夹紧）
+│       ├── test-cooldown.js 上屏冷却的时序验证（三层筛选顺序、落盘、夹紧）
+│       └── test-memory.js   长时间运行的内存验证（假时钟灌 40 万条，看窗口表涨不涨）
 ├── docs/
 │   └── CHANGELOG.md         开发记录（20 节迭代历史）
 └── README.md                本文件
