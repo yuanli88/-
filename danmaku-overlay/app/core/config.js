@@ -22,6 +22,7 @@ const STATE_FILE = path.join(RUNTIME, 'state.json');
 const FEED_FILE = path.join(RUNTIME, 'danmaku.jsonl');
 const CFG_FILE = path.join(RUNTIME, 'overlay-config.json');
 const FILTER_FILE = path.join(RUNTIME, 'keyword-filter.json');
+const DANMAKU_CFG_FILE = path.join(RUNTIME, 'danmaku-config.json');
 const OVERLAY_STATS_FILE = path.join(RUNTIME, 'overlay-stats.json');
 
 const PORT = Number(opt('port', 9222));
@@ -104,6 +105,28 @@ function loadOverlayCfg() {
   return cfg;
 }
 
+// 上屏冷却：同一句话在这段时间内不再上屏。
+// 跟下面那个 700ms 的 DEDUP_MS 不是一回事 —— 那个挡的是抖音重连补发，
+// 这个挡的是观众刷屏（一堆人「666」「哈哈哈」）。0 = 只留 DEDUP_MS 那层
+const COOLDOWN_MAX = 30;
+const COOLDOWN_SCOPES = ['user', 'all'];
+
+function clampCooldown(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return 0;
+  return Math.min(COOLDOWN_MAX, Math.max(0, Math.round(n)));
+}
+
+function loadDanmakuCfg() {
+  const out = { cooldown: 0, scope: 'user' };
+  try {
+    const saved = JSON.parse(fs.readFileSync(DANMAKU_CFG_FILE, 'utf8'));
+    out.cooldown = clampCooldown(saved.cooldown);
+    if (COOLDOWN_SCOPES.includes(saved.scope)) out.scope = saved.scope;
+  } catch {}
+  return out;
+}
+
 // 用户自己加的关键词。内置规则不进这张表，控制中心也只显示这张表
 function loadKeywords() {
   let out = [];
@@ -127,10 +150,11 @@ function loadKeywords() {
 
 module.exports = {
   ROOT, args, flag, opt,
-  RUNTIME, STATE_FILE, FEED_FILE, CFG_FILE, FILTER_FILE, OVERLAY_STATS_FILE,
+  RUNTIME, STATE_FILE, FEED_FILE, CFG_FILE, FILTER_FILE, DANMAKU_CFG_FILE, OVERLAY_STATS_FILE,
   PORT, PROFILE, UI, UI_PORT, KEEP_PAGE_DANMAKU, UI_HTML, ASSETS, OVERLAY_SCRIPT,
   BROWSERS, PS_EXE, readExpr, hideExpr,
   DEDUP_MS, WS_IDLE_MS, MAX_KEYWORDS, MAX_ITEMS, maxItemsFor,
   OPACITY_MIN, OPACITY_MAX, clampOpacity,
+  COOLDOWN_MAX, COOLDOWN_SCOPES, clampCooldown, loadDanmakuCfg,
   loadOverlayCfg, loadKeywords,
 };

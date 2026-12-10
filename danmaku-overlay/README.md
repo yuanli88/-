@@ -55,7 +55,8 @@ danmaku-overlay/
 │   └── probe/               验证/调试脚本（非日常使用）
 │       ├── probe-danmaku.js DOM / 可见性排查（非生产路径）
 │       ├── probe-win.ps1    窗口层级验证
-│       └── test-overlay.ps1 覆盖测试
+│       ├── test-overlay.ps1 覆盖测试
+│       └── test-cooldown.js 上屏冷却的时序验证（三层筛选顺序、落盘、夹紧）
 ├── docs/
 │   └── CHANGELOG.md         开发记录（20 节迭代历史）
 └── README.md                本文件
@@ -68,11 +69,35 @@ danmaku-overlay/
 - `runtime/state.json` — 每秒覆盖写，整体状态
 - `runtime/danmaku.jsonl` — 只追加，新弹幕 `{id, ts, u, t, k}`
 
+配置都在 `runtime/` 下，删掉就回默认值：`overlay-config.json`（区域/字号/透明度）、
+`keyword-filter.json`（关键词）、`danmaku-config.json`（上屏冷却）。
+
 弹幕只有一条来源：CDP 旁听页面里播放器建的 WebSocket 弹幕流（protobuf 解码，只留
 `WebcastChatMessage`）。不读网页 DOM —— 聊天面板收起、F11 全屏都会让 DOM 节点消失。
 断流时状态停在「等待弹幕流」，不猜别的地方。
 
 控制台从 `/api/state` 拉状态；弹幕窗每 3 秒写 `runtime/overlay-stats.json` 回报屏上条数/队列/丢弃数。
+
+## 弹幕上屏前的三层筛选
+
+`collector.pushText()` 是唯一入口，顺序不能随便换（改了要看漏斗数字有没有错位）：
+
+| 顺序 | 这一层 | 作用 | 漏斗字段 |
+|---|---|---|---|
+| 1 | 防补发 | 700ms 内同一个人同一句话只算一条。抖音重连会重放最近几条弹幕，这层永远开着 | `dup` |
+| 2 | 关键词 | 用户自己加的词，命中就不上屏（`runtime/keyword-filter.json`） | `kw` |
+| 3 | 上屏冷却 | 同一句话在 `cooldown` 秒内只上一次屏（`runtime/danmaku-config.json`），0 = 关 | `cool` |
+
+关键词放在冷却**前面**：关键词是「不允许上屏」，冷却只管「本来要上屏的重复内容」，
+反过来会把关键词的命中数吃掉，用户看到「过滤 0 条」会以为关键词没生效。
+
+冷却的两个作用范围：
+
+- `scope: "user"`（默认）—— 同一个人重复刷同一句才挡，误伤最小
+- `scope: "all"` —— 不管谁说的，同一句话在冷却期内只上一次屏，专门治满屏「666」
+
+接口：`POST /api/danmaku/config` `{cooldown: 0..30, scope: "user"|"all"}`，两个字段都可单独改。
+判定在采集侧，改完立刻生效，不用重启弹幕窗。
 
 ## 开发命令
 

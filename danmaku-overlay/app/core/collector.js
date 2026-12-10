@@ -10,20 +10,30 @@ const pb = require('./protobuf');
 const filter = require('./filter');
 const { now, sleep, stats, funnel, state, runtime, appendFeed, writeState } = require('./state');
 
-// 漏斗：流里解出多少条聊天、多少被重复/关键词吃掉、最后留下多少。
-// 少弹幕的时候看这三个数就知道丢在哪一层了
+// 漏斗：流里解出多少条聊天、多少被重复/冷却/关键词吃掉、最后留下多少。
+// 少弹幕的时候看这几个数就知道丢在哪一层了
+
+// 过期清理：两个窗口表都不该无限长。超过 500 条时清掉不再可能命中的老记录
+function pruneWindow(map, keepMs) {
+  if (map.size <= 500) return;
+  const cutoff = now() - keepMs;
+  for (const [k, v] of map) if (v < cutoff) map.delete(k);
+}
 
 function pushText(user, text) {
   const t = String(text || '').replace(/\s+/g, ' ').trim();
   if (!t) return;
-  const key = user + '\u0001' + t;
-  const last = runtime.recent.get(key) || 0;
-  if (now() - last < cfg.DEDUP_MS) { funnel.dup += 1; return; }
-  runtime.recent.set(key, now());
-  if (runtime.recent.size > 500) {
-    const cutoff = now() - 60000;
-    for (const [k, v] of runtime.recent) if (v < cutoff) runtime.recent.delete(k);
-  }
+
+  // 第一层：防抖音补发。0.7 秒内同一个人同一句话只算一条（重连会重放最近几条弹幕）。
+  // 这一层跟用户的冷却设置无关，永远开着
+  const dupKey = user + '\u0001' + t;
+  const lastSeen = runtime.recent.get(dupKey) || 0;
+  if (now() - lastSeen < cfg.DEDUP_MS) { funnel.dup += 1; return; }
+  runtime.recent.set(dupKey, now());
+  pruneWindow(runtime.recent, 60000);
+
+  // 第二层：关键词。放在冷却前面 —— 关键词是「不允许上屏」，冷却只管
+  // 「本来要上屏的重复内容」，这样关键词的命中数不会因为开了冷却而变少
   const kw = filter.matchKeyword(t);
   if (kw) {
     funnel.kw += 1;
@@ -31,6 +41,19 @@ function pushText(user, text) {
     filter.hitKeyword(kw, t);
     return;
   }
+
+  // 第三层：上屏冷却。key 按 scope 走：
+  //   user —— 同一个人重复刷同一句才挡（默认，误伤最小）
+  //   all  —— 不管谁说的，同一句话在冷却期内只上一次屏（专门治满屏 666）
+  const coolSec = runtime.danmakuCfg.cooldown;
+  if (coolSec > 0) {
+    const coolKey = (runtime.danmakuCfg.scope === 'all' ? '' : user + '\u0001') + t;
+    const lastOnScreen = runtime.cool.get(coolKey) || 0;
+    if (now() - lastOnScreen < coolSec * 1000) { funnel.cool += 1; return; }
+    runtime.cool.set(coolKey, now());
+    pruneWindow(runtime.cool, coolSec * 1000 * 2 + 60000);
+  }
+
   funnel.kept += 1;
   stats.seq += 1;
   stats.total += 1;

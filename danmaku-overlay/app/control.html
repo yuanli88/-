@@ -177,6 +177,16 @@
       <span class="num" id="op-val">95%</span>
       <span class="tip">拖动立刻生效，不用重启弹幕窗</span>
     </div>
+    <div class="row">
+      <span class="k">上屏冷却</span>
+      <input type="range" id="cd" min="0" max="30" step="1" value="0">
+      <span class="num" id="cd-val">关</span>
+      <div class="chips" id="cd-scope">
+        <button class="chip" data-scope="user">同一个人</button>
+        <button class="chip" data-scope="all">所有人</button>
+      </div>
+      <span class="tip">同一句话这么多秒内不再上屏；0 = 只挡抖音重发</span>
+    </div>
   </section>
 
   <section class="kf">
@@ -261,14 +271,29 @@ function paint(s){
     }
   }
 
+  // 上屏冷却：滑块 + 判定范围。正在拖的时候别被每秒的刷新拽回去
+  const dm = s.danmaku;
+  if (dm) {
+    const cd = $('cd');
+    if (cd.max !== String(dm.cooldownMax)) cd.max = dm.cooldownMax;
+    if (document.activeElement !== cd) {
+      cd.value = dm.cooldown;
+      $('cd-val').textContent = cdText(dm.cooldown);
+    }
+    document.querySelectorAll('#cd-scope .chip').forEach((b) => {
+      b.classList.toggle('on', b.dataset.scope === dm.scope);
+    });
+  }
+
   renderFilter(s.filter);
 
   // 采集漏斗：页面冒出多少、卡在哪一层、最后留下多少
   // 采集漏斗：流里解出多少、卡在哪一层、最后留下多少
   const f = st.funnel || {};
+  const cooled = f.cool || 0;
   $('s-funnel').textContent =
     `采集漏斗：弹幕流解出 ${f.page || 0} 条 → 留下 ${f.kept || 0} 条` +
-    `（重复 ${f.dup || 0}，关键词丢 ${f.kw || 0}）`;
+    `（重复 ${f.dup || 0}${cooled ? '，冷却丢 ' + cooled : ''}，关键词丢 ${f.kw || 0}）`;
 
   // 弹幕窗自己报的数：抓到不等于放出来了，这里能看出显示端有没有偷偷丢
   const ov = s.overlayStats;
@@ -412,6 +437,30 @@ $('op').onchange = () => {
   $('op-val').textContent = $('op').value + '%';
   pushOpacity();
 };
+// 上屏冷却：判定在采集侧，所以改完立刻生效（不用重启弹幕窗）。
+// 拖动时静默发送，松手才弹提示；请求串成一条链，保证按拖动顺序落地
+const cdText = (v) => (Number(v) > 0 ? String(v) : '关');
+let cdTimer = 0;
+let cdChain = Promise.resolve();
+function pushCooldown(patch){
+  cdChain = cdChain.then(() => post('/api/danmaku/config', patch, true)).catch(() => {});
+}
+$('cd').oninput = () => {
+  $('cd-val').textContent = cdText($('cd').value);
+  clearTimeout(cdTimer);
+  cdTimer = setTimeout(() => pushCooldown({ cooldown: Number($('cd').value) }), 150);
+};
+$('cd').onchange = () => {
+  clearTimeout(cdTimer);
+  $('cd-val').textContent = cdText($('cd').value);
+  pushCooldown({ cooldown: Number($('cd').value) });
+};
+$('cd-scope').onclick = (e) => {
+  const b = e.target.closest('button[data-scope]');
+  if (!b || b.classList.contains('on')) return;
+  pushCooldown({ scope: b.dataset.scope });
+};
+
 $('b-start').onclick = () => post(snap && snap.active ? '/api/stop' : '/api/start');
 $('b-overlay').onclick = () => post(snap && snap.overlay ? '/api/overlay/stop' : '/api/overlay/start');
 $('b-stop').onclick = async () => {

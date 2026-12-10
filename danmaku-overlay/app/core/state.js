@@ -23,7 +23,7 @@ console.log = (...a) => {
 const stats = { total: 0, seq: 0, rate: 0, blocked: 0, startedAt: now() };
 // 漏斗：弹幕流一共解出多少条聊天、多少被重复/关键词吃掉、最后留下多少。
 // 少了"系统规则"这一层 —— 送礼/进场/点赞按 protobuf 的 method 直接不进这条管道
-const funnel = { page: 0, dup: 0, kw: 0, kept: 0 };
+const funnel = { page: 0, dup: 0, cool: 0, kw: 0, kept: 0 };
 const state = {
   ok: false,
   phase: 'starting',
@@ -38,7 +38,7 @@ const state = {
   danmakuTotal: 0,
   rate: 0,
   blocked: 0,
-  funnel: { page: 0, dup: 0, kw: 0, kept: 0 },
+  funnel: { page: 0, dup: 0, cool: 0, kw: 0, kept: 0 },
   source: 'ws', // 弹幕只有一个来源：WebSocket 弹幕流
   hidden: !cfg.KEEP_PAGE_DANMAKU,
   updated: 0,
@@ -53,7 +53,9 @@ const runtime = {
   rateWindow: [],
   keywords: cfg.loadKeywords(),
   overlayCfg: cfg.loadOverlayCfg(),
-  recent: new Map(),    // 去重窗口
+  danmakuCfg: cfg.loadDanmakuCfg(),   // 上屏冷却：cooldown 秒 + scope（user / all）
+  recent: new Map(),    // 防补发窗口（user + 原文）
+  cool: new Map(),      // 上屏冷却窗口，key 随 scope 变：原文 / user + 原文
   active: !cfg.UI,
   overlay: null,        // 弹幕窗进程句柄
   conn: null,           // CDP 连接
@@ -96,8 +98,15 @@ function saveFilter() {
   } catch {}
 }
 
+function saveDanmakuCfg() {
+  try {
+    fs.mkdirSync(cfg.RUNTIME, { recursive: true });
+    fs.writeFileSync(cfg.DANMAKU_CFG_FILE, JSON.stringify(runtime.danmakuCfg, null, 2), 'utf8');
+  } catch {}
+}
+
 module.exports = {
   now, sleep, ring,
   stats, funnel, state, runtime,
-  writeState, appendFeed, saveCfg, saveFilter,
+  writeState, appendFeed, saveCfg, saveFilter, saveDanmakuCfg,
 };

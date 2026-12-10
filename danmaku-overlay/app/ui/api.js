@@ -10,7 +10,7 @@ const cfg = require('../core/config');
 const cdp = require('../core/cdp');
 const collector = require('../core/collector');
 const overlay = require('../core/overlay');
-const { now, ring, stats, runtime, saveCfg, saveFilter } = require('../core/state');
+const { now, ring, stats, funnel, runtime, saveCfg, saveFilter, saveDanmakuCfg } = require('../core/state');
 const { json, readBody } = require('./http-utils');
 
 // 图标等静态资源。只放行白名单里的文件名，别把整个 assets 目录暴露成文件服务器。
@@ -73,6 +73,12 @@ async function snapshot() {
     browser: await cdp.hasDebug(),
     overlayCfg: Object.assign({}, runtime.overlayCfg, { maxItems: cfg.maxItemsFor(runtime.overlayCfg.region) }),
     filter: { keywords: runtime.keywords, blocked: stats.blocked },
+    danmaku: {
+      cooldown: runtime.danmakuCfg.cooldown,
+      scope: runtime.danmakuCfg.scope,
+      cooled: funnel.cool,
+      cooldownMax: cfg.COOLDOWN_MAX,
+    },
     log: ring.slice(-120),
     uptime: Math.round((now() - stats.startedAt) / 1000),
   };
@@ -157,6 +163,29 @@ function startUi() {
             return json(res, 200, { ok: true, note: `透明度 ${Math.round(opacity * 100)}%，开弹幕窗时生效`, cfg: runtime.overlayCfg });
           }
           return json(res, 200, { ok: true, note: changed ? '已保存，开弹幕窗时生效' : '没有变化', cfg: runtime.overlayCfg });
+        }
+        if (p === '/api/danmaku/config') {
+          const body = await readBody(req);
+          const cooldown = cfg.clampCooldown(body.cooldown === undefined ? runtime.danmakuCfg.cooldown : body.cooldown);
+          const scope = cfg.COOLDOWN_SCOPES.includes(body.scope) ? body.scope : runtime.danmakuCfg.scope;
+
+          // 冷却判定在采集侧（pushText），所以改完立刻生效，不用重启弹幕窗
+          const changed = cooldown !== runtime.danmakuCfg.cooldown || scope !== runtime.danmakuCfg.scope;
+          runtime.danmakuCfg.cooldown = cooldown;
+          runtime.danmakuCfg.scope = scope;
+          if (changed) {
+            saveDanmakuCfg();
+            console.log(cooldown > 0
+              ? `上屏冷却：${scope === 'all' ? '所有人' : '同一个人'}说同一句话，${cooldown} 秒内只上一次屏`
+              : '上屏冷却已关（仍挡抖音重发的重复弹幕）');
+          }
+          return json(res, 200, {
+            ok: true,
+            note: !changed ? '没有变化'
+              : cooldown === 0 ? '冷却已关，只挡抖音重发的重复弹幕'
+                : `${scope === 'all' ? '所有人' : '同一个人'}说同一句话，${cooldown} 秒内只上一次屏`,
+            danmaku: runtime.danmakuCfg,
+          });
         }
         if (p === '/api/filter/add') {
           const body = await readBody(req);
