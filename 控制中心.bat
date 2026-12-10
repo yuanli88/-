@@ -3,6 +3,8 @@ setlocal
 cd /d "%~dp0danmaku-overlay"
 title 弹幕控制中心
 
+rem WorkBuddy 自带 Node 不在系统 PATH，Explorer 双击时补进去
+for /d %%D in ("%USERPROFILE%\.workbuddy\binaries\node\versions\*") do if exist "%%~D\node.exe" set "PATH=%%~D;%PATH%"
 where node >nul 2>nul
 if errorlevel 1 (
   echo [错误] 找不到 node 命令。先确认 Node.js 装好了，命令行敲 node -v 能出版本号。

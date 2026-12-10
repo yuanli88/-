@@ -11,6 +11,8 @@ echo   关闭方法：Ctrl + Alt + D
 echo   覆盖层是鼠标穿透的，点不到，只能用快捷键关
 echo.
 
+rem WorkBuddy 自带 Node 不在系统 PATH，Explorer 双击时补进去
+for /d %%D in ("%USERPROFILE%\.workbuddy\binaries\node\versions\*") do if exist "%%~D\node.exe" set "PATH=%%~D;%PATH%"
 where node >nul 2>nul
 if errorlevel 1 (
   echo [错误] 找不到 node 命令。
