@@ -64,10 +64,9 @@ function attachWs(conn) {
   conn.send('Network.enable', {}).catch(() => {});
 }
 
-async function attach() {
-  const page = await cdp.pickPage();
-  if (!page) return false;
-  if (runtime.conn && runtime.conn.alive && runtime.connPage === page.id) return true;
+// 真正建立到某个页面的连接：开 Runtime 域、挂弹幕流旁听、更新连接指纹。
+// 单独抽出来，让 attach（复用判断）和 reattach（强制重连）共用。
+async function connectTo(page) {
   if (runtime.conn) runtime.conn.close();
   const c = new cdp.Conn(page.webSocketDebuggerUrl);
   await c.open();
@@ -75,13 +74,37 @@ async function attach() {
   attachWs(c);
   runtime.conn = c;
   runtime.connPage = page.id;
+  runtime.lastUrl = '';        // 换新页面，URL 指纹清零，让主循环重新识别房间
+  runtime.lastWsTs = 0;        // 弹幕流时间戳清零，避免误判成「上个间还在流」
   return true;
+}
+
+async function attach() {
+  const page = await cdp.pickPage();
+  if (!page) return false;
+  if (runtime.conn && runtime.conn.alive && runtime.connPage === page.id) return true;
+  return connectTo(page);
+}
+
+// 强制断开并重选当前页面。点「开始抓弹幕」时调用：
+// 用户在浏览器里挑好了直播间才点这个按钮，此刻必须连到当前可见的那个间，
+// 不能沿用启动时锁定的旧页面。
+async function reattach() {
+  if (runtime.conn) { runtime.conn.close(); runtime.conn = null; }
+  runtime.connPage = '';
+  const page = await cdp.pickPage();
+  if (!page) return false;
+  const ok = await connectTo(page);
+  if (ok) console.log(`已接入直播间：${String(page.url).slice(0, 90)}`);
+  return ok;
 }
 
 async function loop() {
   let lastStateWrite = 0;
   let lastAttachTry = 0;
   let lastHide = 0;
+  let hiddenSince = 0;
+  let lastReselect = 0;
 
   for (;;) {
     try {
@@ -100,6 +123,20 @@ async function loop() {
         const r = await cdp.ev(runtime.conn, cfg.readExpr(cfg.SEL));
 
         if (r) {
+          // 用户切走了当前标签页（visibilityState=hidden）：连续隐藏超过 2 秒，
+          // 就重新挑一次当前可见的直播间，避免一直抓着后台那个旧间。
+          // 加 lastReselect 节流，别每轮都翻 /json/list。
+          if (r.vis === 'hidden') {
+            if (!hiddenSince) hiddenSince = now();
+            if (now() - hiddenSince > 2000 && now() - lastReselect > 2500) {
+              lastReselect = now();
+              hiddenSince = 0;
+              await reattach();
+            }
+          } else {
+            hiddenSince = 0;
+          }
+
           if (r.url !== runtime.lastUrl) {
             runtime.lastUrl = r.url;
             state.pageUrl = r.url;
@@ -193,4 +230,4 @@ async function wstest(secs) {
   process.exit(0);
 }
 
-module.exports = { pushText, push, onWsChat, attachWs, attach, loop, wstest };
+module.exports = { pushText, push, onWsChat, attachWs, attach, reattach, loop, wstest };

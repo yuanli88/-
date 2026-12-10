@@ -106,14 +106,47 @@ async function ev(c, expr) {
   return r && r.result ? r.result.value : undefined;
 }
 
+// 是不是直播间页面：URL 里带房间号。
+// 首页 live.douyin.com（无房间号）会自动播一个推荐间，但它本身不是用户要看的那个，
+// 只把带房间号的页面算作候选，避免锁死在首页推荐位。
+function isRoomUrl(u) {
+  return /live\.douyin\.com\/\d/.test(u) || /douyin\.com\/(follow\/)?live\/\d/.test(u);
+}
+
 async function pickPage() {
   const list = await api('/json/list');
   if (!Array.isArray(list)) return null;
   const pages = list.filter((t) => t.type === 'page' && t.webSocketDebuggerUrl);
-  const live = pages.find((t) => /live\.douyin\.com\/\d/.test(t.url));
-  if (live) return live;
-  const dy = pages.find((t) => /douyin\.com/.test(t.url));
-  return dy || pages[0] || null;
+  if (!pages.length) return null;
+
+  // 候选优先级：带房间号的直播间 > 任意抖音页面 > 第一个页面
+  const rooms = pages.filter((t) => isRoomUrl(t.url));
+  const pool = rooms.length ? rooms : pages.filter((t) => /douyin\.com/.test(t.url));
+  const candidates = pool.length ? pool : pages;
+  if (candidates.length === 1) return candidates[0];
+
+  // 多个直播间页面时，选「用户当前正在看的那个」：
+  // visibilityState=visible 的最强；再看 title 是不是「XXX的抖音直播间」。
+  // 只对候选建临时连接读一次，不启用 Network 域，不干扰主连接的弹幕流。
+  let best = null;
+  let bestScore = -1;
+  for (const p of candidates) {
+    let vis = 'hidden';
+    let title = '';
+    try {
+      const c = new Conn(p.webSocketDebuggerUrl);
+      await c.open();
+      try { vis = (await ev(c, 'document.visibilityState')) || 'hidden'; } catch {}
+      try { title = (await ev(c, 'document.title')) || ''; } catch {}
+      c.close();
+    } catch {}
+    let score = 0;
+    if (vis === 'visible') score += 10;
+    if (/的抖音直播间|抖音直播/.test(title)) score += 3;
+    if (isRoomUrl(p.url)) score += 2;
+    if (score > bestScore) { bestScore = score; best = p; }
+  }
+  return best || candidates[0];
 }
 
 module.exports = { Conn, api, hasDebug, launchBrowser, waitDebug, ev, pickPage };

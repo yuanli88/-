@@ -7,6 +7,7 @@ const fs = require('fs');
 const http = require('http');
 const cfg = require('../core/config');
 const cdp = require('../core/cdp');
+const collector = require('../core/collector');
 const overlay = require('../core/overlay');
 const { now, ring, stats, runtime, saveCfg, saveFilter } = require('../core/state');
 const { json, readBody } = require('./http-utils');
@@ -48,9 +49,16 @@ function startUi() {
           return json(res, 200, { ok: up, note: up ? '浏览器已打开' : '浏览器调试端口没起来，看日志' });
         }
         if (p === '/api/start') {
+          // 用户挑好直播间才点这个按钮：先强制重连到当前可见的页面，
+          // 再开始抓，避免沿用启动时锁定的首页推荐间。
+          let reattached = false;
+          try { reattached = await collector.reattach(); } catch (e) { console.log('重连失败：' + e.message); }
           runtime.active = true;
           console.log('开始抓弹幕');
-          return json(res, 200, { ok: true, note: '开始抓取' });
+          return json(res, 200, {
+            ok: true,
+            note: reattached ? '已接入当前直播间，开始抓取' : '已开始抓取（没找到可接入的直播间，检查浏览器）',
+          });
         }
         if (p === '/api/stop') {
           runtime.active = false;
