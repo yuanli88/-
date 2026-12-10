@@ -30,6 +30,12 @@ danmaku-overlay/
 ├── app/
 │   ├── server.js            入口：编排与模式分发
 │   ├── control.html         控制台页面
+│   ├── assets/              控制中心图标（favicon / 任务栏图标）
+│   │   ├── icon.svg         细节版源文件（>=48px 用）
+│   │   ├── icon-small.svg   小尺寸简化版源文件（16/24/32px 用，三条弹幕太细会糊）
+│   │   ├── icon-master-*.png 1024px 母版，由上面两个 svg 无头渲染得到
+│   │   ├── icon.ico         多尺寸图标：16/24/32/48 BMP + 64/128/256 PNG
+│   │   └── icon-N.png       各尺寸 PNG（favicon / manifest / 文档配图）
 │   ├── danmaku-dib.ps1      弹幕窗启动脚本（参数解析 + 编译 + 启动）
 │   ├── DibOverlay.cs        DIB 渲染引擎（C#，纯逻辑）
 │   ├── core/                采集与状态内核
@@ -45,6 +51,7 @@ danmaku-overlay/
 │       └── http-utils.js    json / readBody
 ├── tools/
 │   ├── pin.ps1              窗口置顶 + 穿透工具
+│   ├── make-icon.js         从 1024 母版生成全套图标（零依赖，自己解 PNG / 拼 ICO）
 │   └── probe/               验证/调试脚本（非日常使用）
 │       ├── probe-danmaku.js DOM / 可见性排查（非生产路径）
 │       ├── probe-win.ps1    窗口层级验证
@@ -75,6 +82,29 @@ node --check app/core/collector.js   # 单文件语法检查
 ```
 
 修改 `server.js` 或任一 core 模块后，**已在跑的控制端必须关掉重开**，否则页面和接口还是旧的。
+
+## 换图标
+
+控制中心是 Edge 的 `--app` 窗口，**任务栏图标取自页面 favicon**（`/favicon.ico` → `app/assets/icon.ico`）。
+所以改图标不用碰浏览器，改 `control.html` 引用的那套文件就行。
+
+源文件两份：`icon.svg`（细节版，>=48px）和 `icon-small.svg`（小尺寸简化版，16/24/32px）。
+16px 只有 16 个像素，细节版三条弹幕之间的缝隙不到 1px，直接缩会糊成一坨，所以小尺寸单独出图。
+改了 svg 之后重出全套：
+
+```bash
+# 1) 无头 Edge 把 svg 渲染成 1024 母版（--force-device-scale-factor=1 必须加，
+#    否则系统 150% 缩放会把画面放大 1.5 倍、截出来是放大的局部）
+"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --headless=new \
+  --force-device-scale-factor=1 --default-background-color=00000000 \
+  --window-size=1024,1024 --screenshot=app/assets/icon-master-big.png file:///.../icon.svg
+
+# 2) 缩放出各尺寸 + 拼 ICO（零依赖，不装 sharp/PIL）
+node tools/make-icon.js app/assets/icon-master-big.png app/assets app/assets/icon-master-small.png
+```
+
+`make-icon.js` 自己解 PNG（zlib inflate + 反滤波）、做预乘 alpha 的面积平均降采样、拼多尺寸 ICO
+（<=48 用 BMP 条目，>=64 用 PNG 条目）。
 
 ## 编码约束（重要）
 

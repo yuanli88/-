@@ -63,8 +63,8 @@ git clone https://github.com/yuanli88/-.git
 
 ## 更多文档
 
-- [`danmaku-overlay/README.md`](danmaku-overlay/README.md) —— 开发者文档：架构、配置项、编码约束、排查表
 - [`danmaku-overlay/docs/CHANGELOG.md`](danmaku-overlay/docs/CHANGELOG.md) —— 设计取舍、踩坑记录、实测数据
+- [`danmaku-overlay/README.md`](danmaku-overlay/README.md) —— 开发者文档：架构、配置项、编码约束、排查表、换图标流程
 
 ## 声明
 

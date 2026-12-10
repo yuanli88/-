@@ -30,6 +30,7 @@ const UI = flag('ui');
 const UI_PORT = Number(opt('ui-port', 8787));
 const KEEP_PAGE_DANMAKU = flag('keep-danmaku');
 const UI_HTML = path.join(__dirname, '..', 'control.html');
+const ASSETS = path.join(__dirname, '..', 'assets');
 const OVERLAY_SCRIPT = path.join(ROOT, 'app', 'danmaku-dib.ps1');
 
 const BROWSERS = [
@@ -127,7 +128,7 @@ function loadKeywords() {
 module.exports = {
   ROOT, args, flag, opt,
   RUNTIME, STATE_FILE, FEED_FILE, CFG_FILE, FILTER_FILE, OVERLAY_STATS_FILE,
-  PORT, PROFILE, UI, UI_PORT, KEEP_PAGE_DANMAKU, UI_HTML, OVERLAY_SCRIPT,
+  PORT, PROFILE, UI, UI_PORT, KEEP_PAGE_DANMAKU, UI_HTML, ASSETS, OVERLAY_SCRIPT,
   BROWSERS, PS_EXE, readExpr, hideExpr,
   DEDUP_MS, WS_IDLE_MS, MAX_KEYWORDS, MAX_ITEMS, maxItemsFor,
   OPACITY_MIN, OPACITY_MAX, clampOpacity,

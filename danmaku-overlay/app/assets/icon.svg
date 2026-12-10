@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1d242d"/>
+      <stop offset=".55" stop-color="#12171d"/>
+      <stop offset="1" stop-color="#0a0d11"/>
+    </linearGradient>
+    <radialGradient id="glow" cx=".5" cy=".42" r=".62">
+      <stop offset="0" stop-color="#25f4ee" stop-opacity=".22"/>
+      <stop offset=".55" stop-color="#25f4ee" stop-opacity=".05"/>
+      <stop offset="1" stop-color="#25f4ee" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="cyan" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7dfff9"/>
+      <stop offset=".45" stop-color="#25f4ee"/>
+      <stop offset="1" stop-color="#0fc9c3"/>
+    </linearGradient>
+    <linearGradient id="pink" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ff6b8c"/>
+      <stop offset=".5" stop-color="#fe2c55"/>
+      <stop offset="1" stop-color="#d81b41"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="0" y="0" width="512" height="512" rx="118" fill="url(#tile)"/>
+  <rect x="0" y="0" width="512" height="512" rx="118" fill="url(#glow)"/>
+  <rect x="7" y="7" width="498" height="498" rx="112" fill="none" stroke="#25f4ee" stroke-opacity=".3" stroke-width="6"/>
+
+  <g>
+    <rect x="112" y="132" width="196" height="58" rx="29" fill="url(#pink)" transform="rotate(-7 210 161)"/>
+    <rect x="86" y="228" width="322" height="60" rx="30" fill="url(#cyan)" transform="rotate(-7 247 258)"/>
+    <rect x="146" y="324" width="234" height="58" rx="29" fill="#dfe7f1" fill-opacity=".92" transform="rotate(-7 263 353)"/>
+  </g>
+</svg>

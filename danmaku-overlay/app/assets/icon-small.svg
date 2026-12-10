@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- 小尺寸专用版：16/24/32px 只有 ~1px 的余量，
+       三条弹幕会糊成一团，这里改成两条更粗、间距更大的弹幕 -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1d242d"/>
+      <stop offset=".55" stop-color="#12171d"/>
+      <stop offset="1" stop-color="#0a0d11"/>
+    </linearGradient>
+    <linearGradient id="cyan" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7dfff9"/>
+      <stop offset=".45" stop-color="#25f4ee"/>
+      <stop offset="1" stop-color="#0fc9c3"/>
+    </linearGradient>
+    <linearGradient id="pink" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ff6b8c"/>
+      <stop offset=".5" stop-color="#fe2c55"/>
+      <stop offset="1" stop-color="#d81b41"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="0" y="0" width="512" height="512" rx="112" fill="url(#tile)"/>
+  <rect x="8" y="8" width="496" height="496" rx="106" fill="none" stroke="#25f4ee" stroke-opacity=".34" stroke-width="8"/>
+
+  <g transform="rotate(-7 256 256)">
+    <rect x="74" y="118" width="270" height="104" rx="52" fill="url(#pink)"/>
+    <rect x="74" y="290" width="364" height="104" rx="52" fill="url(#cyan)"/>
+  </g>
+</svg>

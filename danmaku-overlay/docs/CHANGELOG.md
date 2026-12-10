@@ -806,3 +806,75 @@ start "dyget-server" /B cmd /c "node app\server.js --ui > runtime\server.log 2>&
 `start-bg.vbs` 用 UTF-8 写，但内容全是 ASCII，字节与 ANSI 等价，wscript 读没问题。
 `控制中心.bat` 仍是 **GBK + CRLF**（91 行 / 91 个 CR、无 BOM），改动走
 `iconv GBK→UTF-8` → 改 → 统一 CRLF → `iconv` 回 GBK。
+
+## 二十四、控制中心换成自己的图标（2026-12-10 21:00）
+
+### 问题
+
+控制中心是 Edge 的 `--app` 窗口，任务栏里显示的是 Edge 的默认文档图标（一张白纸），
+跟弹幕工具一点关系都没有，看着像随手打开的一个网页。
+
+根因不在浏览器：`control.html` 从头到尾没有 `<link rel="icon">`，Chromium 只好退回默认图标。
+Edge 的 app 模式窗口**任务栏图标取的就是页面 favicon**，所以图标是页面该负责的事。
+
+### 图标怎么设计的
+
+配色直接取控制中心自己的 CSS 变量：深色底板 `#0b0d10`、青色 `#25f4ee`、粉色 `#fe2c55`，
+形状是三条错位的圆角长条 —— 弹幕正在飞过画面，跟「弹幕叠加」这个功能对得上。
+
+两套源文件，不是重复劳动：
+
+| 文件 | 用在哪 | 为什么分开 |
+|---|---|---|
+| `app/assets/icon.svg` | 48 / 64 / 128 / 192 / 256 / 512 | 三条弹幕，细节版 |
+| `app/assets/icon-small.svg` | 16 / 24 / 32 | 只有两条、更粗、间距 2.8px |
+
+16px 的画布就 16 个像素。细节版三条弹幕之间的缝隙折算下来不到 1px，降采样后整块糊成
+一片彩色噪点（先按这个思路做了一版，肉眼确认是糊的）。简化版把弹幕条从 3 条减到 2 条、
+条高从 58 加到 104、间距拉到 172（1024 坐标系），缩到 16px 后两条能分开看清。
+
+### 工具链：没有 PIL / ImageMagick / sharp
+
+这台机器上 `python -c "import PIL"` 报 ModuleNotFoundError，也没有 `magick`，装 sharp 要联网拉
+二进制。所以走「浏览器渲染 + Node 纯手写」这条零依赖路：
+
+1. **渲染**：无头 Edge 截 1024px 母版。两个必须加的开关：
+   - `--force-device-scale-factor=1` —— 系统是 150% 缩放，不加这个截出来是放大 1.5 倍的局部
+     （第一次就中了，256px 截出来只有图标左上角四分之一）
+   - `--default-background-color=00000000` —— 要透明通道，圆角外面不能是白底
+2. **缩放出图**：`tools/make-icon.js`，零依赖，三件事全自己做：
+   - 解 PNG：`zlib.inflateSync` + 手写反滤波（5 种 filter）
+   - 降采样：预乘 alpha 的面积平均。不预乘的话圆角边缘会拖出一圈黑边
+   - 拼 ICO：<=48 用 BMP 条目（32 位 BGRA 自下而上 + 1bpp AND 掩码），>=64 用 PNG 条目
+
+### 服务端与页面
+
+`ui/api.js` 加白名单静态路由，不做目录遍历：
+
+```js
+if (p === '/favicon.ico') return sendAsset(res, 'icon.ico');
+if (p === '/manifest.webmanifest') return sendAsset(res, 'manifest.webmanifest');
+const m = p.match(/^\/assets\/(icon(?:-\d+)?\.(?:png|ico|svg))$/);
+if (m) return sendAsset(res, m[1]);
+```
+
+`/assets/../server.js`、`/assets/evil.png` 都返回 404（实测）。
+manifest 是现拼的 JSON（app 装成应用时用得上），没落成文件，省得尺寸列表两处维护。
+
+`control.html` 头部挂了 favicon / apple-touch-icon / manifest / theme-color，标题左边加了 26px 小图标。
+
+### 验证
+
+- ICO 结构：7 个条目（16/24/32/48 BMP + 64/128/256 PNG）；把 32px 那条 BMP 反解回 RGBA，
+  与 `icon-32.png` **逐像素比对 0 差异**（说明通道序和自下而上的行序都对）
+- 路由：`/favicon.ico` `200 image/x-icon 62900`、`/assets/icon-48.png` `200 image/png 3925`、
+  `/manifest.webmanifest` `200 application/manifest+json`
+- **关键一环**：用 `--app` 打开之后，从 `ui-profile/Default/Favicons`（sqlite）里把 32px 帧导出来看，
+  正是这个粉青图标 —— 说明 Chromium 确实把 favicon 当成了这个 app 窗口的图标缓存下来
+- **没能验证的**：任务栏里实际长什么样。沙箱不给截屏（System.Drawing / Add-Type / COM 全被拦），
+  也没法 P/Invoke 读 `WM_GETICON`，只能靠肉眼确认
+
+### 编码
+
+`icon.svg`、`icon-small.svg`、`make-icon.js`、`api.js`、`control.html` 都是 UTF-8 无 BOM。
+`控制中心.bat` 这次没动，省掉 GBK 来回转一次的风险。

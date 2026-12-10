@@ -5,12 +5,63 @@
 
 const fs = require('fs');
 const http = require('http');
+const path = require('path');
 const cfg = require('../core/config');
 const cdp = require('../core/cdp');
 const collector = require('../core/collector');
 const overlay = require('../core/overlay');
 const { now, ring, stats, runtime, saveCfg, saveFilter } = require('../core/state');
 const { json, readBody } = require('./http-utils');
+
+// 图标等静态资源。只放行白名单里的文件名，别把整个 assets 目录暴露成文件服务器。
+const ICON_MIME = {
+  '.ico': 'image/x-icon',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+  '.webmanifest': 'application/manifest+json',
+};
+
+// Edge 的 --app 窗口任务栏图标取自页面 favicon，所以这里必须能拿到 icon.ico。
+// 顺带给一套 manifest，将来真要「安装成应用」也是现成的。
+function webmanifest() {
+  const icon = (s, purpose) => ({
+    src: `/assets/icon-${s}.png`,
+    sizes: `${s}x${s}`,
+    type: 'image/png',
+    purpose,
+  });
+  return {
+    name: '弹幕控制中心',
+    short_name: '弹幕控制',
+    description: '抖音直播间弹幕采集与弹幕窗控制',
+    start_url: '/',
+    scope: '/',
+    display: 'standalone',
+    background_color: '#0b0d10',
+    theme_color: '#0b0d10',
+    icons: [icon(192, 'any'), icon(256, 'any'), icon(512, 'any')],
+  };
+}
+
+function sendAsset(res, name) {
+  const isManifest = name.endsWith('.webmanifest');
+  let body;
+  if (isManifest) {
+    body = Buffer.from(JSON.stringify(webmanifest(), null, 2), 'utf8');
+  } else {
+    try {
+      body = fs.readFileSync(path.join(cfg.ASSETS, name));
+    } catch {
+      return json(res, 404, { ok: false, note: '没有这个图标' });
+    }
+  }
+  res.writeHead(200, {
+    'Content-Type': isManifest ? ICON_MIME['.webmanifest'] : (ICON_MIME[path.extname(name)] || 'application/octet-stream'),
+    'Content-Length': body.length,
+    'Cache-Control': 'public, max-age=3600',
+  });
+  res.end(body);
+}
 
 async function snapshot() {
   return {
@@ -37,6 +88,15 @@ function startUi() {
         const html = fs.readFileSync(cfg.UI_HTML, 'utf8');
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
         return res.end(html);
+      }
+
+      // 图标：favicon 走根路径（浏览器默认就去这儿找），其余走 /assets/。
+      // 白名单匹配，不做目录遍历。
+      if (req.method === 'GET') {
+        if (p === '/favicon.ico') return sendAsset(res, 'icon.ico');
+        if (p === '/manifest.webmanifest') return sendAsset(res, 'manifest.webmanifest');
+        const m = p.match(/^\/assets\/(icon(?:-\d+)?\.(?:png|ico|svg))$/);
+        if (m) return sendAsset(res, m[1]);
       }
 
       if (req.method === 'GET' && p === '/api/state') return json(res, 200, await snapshot());
