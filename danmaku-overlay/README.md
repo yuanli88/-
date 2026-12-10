@@ -15,6 +15,7 @@
 | 把任意窗口置顶 + 鼠标穿透 | `bin/钉弹幕窗.bat` |
 
 控制台流程：**打开抖音 → 挑直播间 → 开始抓弹幕 → 打开弹幕窗**，地址 `http://127.0.0.1:8787`。
+双击后黑窗口会自己关掉（控制端跑在隐藏控制台里），只剩 Edge 面板窗口。
 弹幕层是全屏透明穿透窗口，点不到，关闭按 `Ctrl+Alt+D`。
 
 ## 目录结构
@@ -22,6 +23,7 @@
 ```
 danmaku-overlay/
 ├── 控制中心.bat             日常入口（仓库根目录，双击这个）
+├── start-bg.vbs             隐藏启动器（仓库根目录，给控制端一个看不见的控制台）
 ├── bin/                     其他入口脚本
 │   ├── 弹幕叠加.bat
 │   └── 钉弹幕窗.bat
@@ -83,13 +85,20 @@ node --check app/core/collector.js   # 单文件语法检查
 | `*.bat` | GBK（代码页 936） | CRLF | cmd 按字节偏移定位，LF + 中文会把行切断；不能用编辑器直接改，用脚本按 gbk 读写 |
 | `*.ps1`、`*.cs` | UTF-8 **带 BOM** | CRLF | PS 5.1 读无 BOM 的 UTF-8 按 GBK 解释，中文变乱码；C# 源码里的中文/省略号也会坏 |
 | `*.js`、`*.html`、`*.md` | UTF-8（无 BOM） | CRLF | Node / 浏览器按 UTF-8 读 |
+| `*.vbs` | ASCII（纯英文） | CRLF | wscript 按系统代码页（GBK）读文件，写中文会随代码页变乱码；这个文件只放启动逻辑，注释一律英文 |
 
 根目录 `.gitattributes` 里配了 `*.bat text eol=crlf`，防止 bat 被写成 LF。
 
 ## 环境敏感点
 
-- 控制台若以「无控制台」方式启动（如 `node ... > file 2>&1 &`），`danmaku-dib.ps1` 会以代码 5 静默退出；用 bat（`start /min cmd /c`）启动正常。
-- 根目录 `控制中心.bat` 用 `start /B cmd /c node ... > runtime\server.log 2>&1` 后台起服务：bat 秒退、不留 cmd 窗，日志在 `runtime/server.log`。重复双击靠 `netstat` 检测 8787 端口，不会起第二个服务；服务用控制网页的「退出控制端」关闭。
+- `danmaku-dib.ps1` 需要一个**有控制台**的环境。控制端若完全没有控制台（`CREATE_NO_WINDOW`），
+  弹幕窗的 powershell 会以代码 5 静默退出；只要继承到任一控制台（哪怕窗口不可见）就正常。
+  所以不要用「无控制台」的方式起控制端。
+- 根目录 `控制中心.bat` 通过 `start-bg.vbs`（ShellExecute + SW_HIDE）把控制端放进一个
+  **窗口不可见、但确实存在**的控制台：bat 秒退、黑窗口自己关掉，日志在 `runtime/server.log`。
+  不能用 `start /B`（和本窗口共用控制台，node 活着窗口就关不掉，关窗口会连带杀掉 node），
+  也不能彻底不要控制台（见上一条）。VBS 起不来时脚本自动退回 `start /B`，功能不受影响。
+  重复双击靠 `netstat` 检测 8787 端口，不会起第二个服务；服务用控制网页的「退出控制端」关闭。
 - protobuf 字段号是抖音的实现细节，哪天改了要用 `--wstest` 第一时间发现；解不出就空着，
   控制台会停在「等待弹幕流」。现在没有 DOM 兜底了，字段号对不上就是零弹幕。
 - 调试时不要删正在被弹幕层读取的 `runtime/danmaku.jsonl`，否则读文件异常会关掉窗口（脚本已有 try/catch 兜底，但仍应避免）。

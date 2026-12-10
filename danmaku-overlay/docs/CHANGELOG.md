@@ -649,3 +649,160 @@ git push -u origin main
   `decodeFrame()`。以前那 15 秒回退到 DOM 的保险已经没有了。
 - `tools/probe/probe-danmaku.js` 留着了，但它只用于排查（看 `visibilityState` 有没有被节流），
   不是生产路径，文件头已注明。
+
+## 二十一、给弹幕加透明度调节（2026-12-10 19:37）
+
+### 为什么这一项不用重启弹幕窗
+
+区域和字号是**启动参数**：`RunCore()` 里要据此算 `laneH`/`laneCount`、建 `Font`、建窗口，
+运行中没法换，改了只能重启。透明度不一样 —— 它只是 `Present()` 里 `BLENDFUNCTION.SourceConstantAlpha`
+一个字节，本来每帧都在重新算，所以运行中改完全可行。
+
+而重启的代价不小：`items` 是纯内存态，一重启屏上正在飘的全没了；`PollFeed` 首次轮询会跳到文件末尾，
+重启那几百毫秒里新写的弹幕直接丢。所以透明度单独走一条文件通道，不动窗口。
+
+### 链路
+
+控制中心滑块 → `POST /api/overlay/config {opacity}` → 写 `runtime/overlay-config.json`
+→ 弹幕窗每 500ms 读一次 `opacity` → 下一帧 `SourceConstantAlpha` 跟上。
+
+| 文件 | 改动 |
+|---|---|
+| `core/config.js` | `loadOverlayCfg()` 多一个 `opacity`（默认 0.95）；新增 `clampOpacity()`，夹在 0.2–1.0、保留两位小数 |
+| `ui/api.js` | 解析 `opacity`；**它变了不算 `changed`**（`changed` 仍只认区域/字号），所以不触发重启；`<= 0` 当作"没改"忽略 |
+| `core/overlay.js` | 启动时把 `-Opacity` 一起传（初值），"弹幕窗已启动"那行日志带上透明度 |
+| `control.html` | `.tune` 加一行滑块（20–100%，step 5）；`oninput` 即时改百分比、120ms 防抖发请求；`post()` 加 `silent` 参数（拖动时不能每拖一下弹一个 toast）；请求串成一条 promise 链，保证按拖动顺序落地 |
+| `DibOverlay.cs` | 新增 `PollOpacity()`（500ms）+ `JsonNumber()`（规则同 `JsonField`：读到非数字字符就停，仍然不引 JSON 库）；`WriteStats()` 多报一个 `"opacity"` |
+| `danmaku-dib.ps1` | 把 `runtime\overlay-config.json` 传给 `Run()`，路径算法跟 `$feed`/`$statsFile` 一致 |
+
+### 为什么下限是 20%
+
+0 就是"看不见"，误拖到 0 会以为弹幕坏了；所以 API 里 `opacity <= 0` 直接当"没改"，滑块最小 20%。
+上限 100%，配置里存 0–1 的小数，界面上显示百分比。
+
+透明度作用在**整个窗口**的 `SourceConstantAlpha` 上，白字和黑光晕一起变淡。这是想要的：只淡字不淡晕，
+低透明度时反而会变成"一团黑边"，比不淡更难看。
+
+### 验证（真跑起来量的）
+
+- 控制端 `node app/server.js --ui`，先 `POST /api/overlay/config` 写 `opacity:0.35` + `region:quarter`，
+  再 `POST /api/overlay/start`
+- 启动读到的就是文件里的值：`overlay-stats.json` 报 `"opacity":0.35`、`region:"quarter"`、`lanes:5`
+- 运行中改成 `0.80`：**同一个 pid 7444**、`fps` 85.3–86.0 没变，2 秒内 stats 变 `"opacity":0.80` —— 窗口确实没重启
+- 越界夹取：`0.05 → 20%`、`1.5 → 100%`、`0` 和 `-3` 记为"没有变化"
+- 验证完已还原现场：`overlay-config.json` 回到 `region:half` / `fontSize:24`（没有 opacity 字段，走默认 0.95），
+  弹幕窗与控制端都停了，8787 已释放
+
+### 注意
+
+`-Opacity` 只是初值：弹幕窗跑起来后以配置文件为准。单独用命令行（不走控制中心）时，改透明度得改
+`runtime\overlay-config.json`、或者重开弹幕窗。
+
+## 二十二、修 bug：双击控制中心弹「Edge 无法读取和写入其数据目录」（2026-12-10 19:49）
+
+### 现象
+
+双击仓库根目录的 `控制中心.bat`，Node 控制端能起来（8787 有监听），但屏幕上弹一个 Edge 对话框：
+「Microsoft Edge 无法读取和写入其数据目录: ..\ui-profile」，面板小窗不出现。
+
+### 原因
+
+bat 里给 Edge 的用户数据目录是**相对路径**：
+
+```bat
+start "" "%EDGE%" --app=http://127.0.0.1:8787 --user-data-dir="..\ui-profile" --no-first-run --no-default-browser-check
+```
+
+Edge（Chromium）不认相对路径。实测同一条命令：换成绝对路径 → 正常建目录、单独起一套会话；
+给相对路径 → 要么直接忽略这个开关、把请求转给**已经在跑的默认配置会话**（控制台打印
+「正在现有浏览器会话中打开」），要么在解析不出可写目录时报上面那句错。
+
+旁证：这个仓库里 `ui-profile` 目录从来没被创建过（绝对路径版第一次跑就建出来了），
+说明这条路径一次都没成功——以前用这个入口开出来的面板，其实落在默认 Edge 配置里。
+
+### 另一个坑（改的时候踩到了）
+
+不能在 `if defined EDGE ( ... )` 括号块里 `set "UIDIR=%~dp0ui-profile"` 再引用 `%UIDIR%`：
+括号块是**整块先展开**再执行，`%UIDIR%` 会拿到空值（变成 `mkdir ""`、`--user-data-dir=""`）。
+所以直接就地写 `%~dp0`，不落变量。
+
+### 改法
+
+```bat
+if defined EDGE (
+  ...
+  if not exist "%~dp0ui-profile" mkdir "%~dp0ui-profile"
+  start "" "%EDGE%" --app=http://127.0.0.1:8787 --user-data-dir="%~dp0ui-profile" --no-first-run --no-default-browser-check
+)
+```
+
+`%~dp0` 是 bat 自身的目录（结尾自带反斜杠），拼出来永远是绝对路径；先 `mkdir` 一次，
+免得 Edge 自己去创建失败。目录位置没变（仍在仓库根 `ui-profile/`，`.gitignore` 里本来就忽略了）。
+
+### 验证
+
+- 最小 bat 在括号块里 `echo "%~dp0ui-profile"` → `C:\Users\001\danmaku-overlay\ui-profile`，`mkdir` 成功
+- 同一条 Edge 命令用绝对路径跑 headless → 正常输出 DOM，`ui-profile\` 里出现 `Local State`、`Default` 等标准结构；用相对路径跑则什么都没建
+- 走真实入口 `cmd /c 控制中心.bat`：8787 起来，`Win32_Process` 里出现 9 个 msedge 子进程，命令行都带
+  `--user-data-dir="C:\Users\001\danmaku-overlay\ui-profile"`，面板窗口正常显示，没有再弹警告
+- 编码没动：bat 仍是 **GBK + CRLF**（67 行 / 67 个 CR、无 BOM），内容改动只有那 5 行
+  （GBK 文件不能用普通 UTF-8 编辑器改，走的是 `iconv GBK→UTF-8` → 改 → 统一 CRLF → `iconv` 回 GBK）
+
+## 二十三、双击后黑窗口自动关闭（2026-12-10 20:03）
+
+### 问题
+
+双击 `控制中心.bat` 之后，那个黑窗口一直杵着，得手动关——而手动关会把控制端一起杀掉。
+
+根因在 `start /B`：`/B` 的意思是不新建窗口，node 于是和 bat 共用同一个控制台。Windows 的规则是
+「控制台最后一个进程退出时窗口才关」：cmd 早退了，node 还在跑，窗口就留着。反过来，用户关窗口时
+系统会给所有附着的进程发 `CTRL_CLOSE_EVENT`，node 直接被杀 —— 所以这个窗口既退不掉也关不得。
+
+### 两条走不通的改法
+
+| 改法 | 实测结果 |
+|---|---|
+| 完全不给控制台（`CREATE_NO_WINDOW`，等价于 `node ... > file 2>&1 &` 的 detached 启动） | 弹幕窗的 powershell **以代码 5 静默退出**，弹幕一条都不显示 |
+| `start /MIN cmd /c ...` | 多出一个最小化的黑窗口，任务栏一直占一格，不算"关闭" |
+
+第一条是这次量的：`danmaku-dib.ps1` 需要一个**有控制台**的环境，哪怕那个控制台窗口根本不可见。
+没控制台时它连脚本都没跑到就退了（stderr 为空，只有退出码 5）。
+
+### 改法
+
+新增根目录 `start-bg.vbs`：`WScript.Shell.Run(cmd, 0, False)` 底层是 ShellExecute + `SW_HIDE`，
+起出来的 cmd **有**正常控制台、窗口只是隐藏。node 继承这个控制台（弹幕窗照常），
+而 bat 自己的窗口不再被任何进程附着，`exit /b` 之后立刻关闭。
+
+```vbs
+sh.CurrentDirectory = wd
+sh.Run "cmd /c node app\server.js --ui > runtime\server.log 2>&1", 0, False
+```
+
+`控制中心.bat` 改成「先试隐藏启动，15 秒内端口没起来就退回 `start /B`」——VBS 被安全软件拦掉、
+或者系统禁用了 Windows Script Host 时，功能不受影响，只是窗口又留着了：
+
+```
+if exist "%~dp0start-bg.vbs" (
+  wscript //nologo "%~dp0start-bg.vbs" "%CD%"
+  if not errorlevel 1 set "HIDDEN=1"
+)
+if "%HIDDEN%"=="1" goto waitloop
+start "dyget-server" /B cmd /c "node app\server.js --ui > runtime\server.log 2>&1"
+```
+
+### 验证
+
+- 真实入口 `cmd /c 控制中心.bat`：**431 ms 退出**，8787 一秒内起来，`runtime/server.log` 正常写入，
+  重复双击仍靠 `netstat` 走 `:openui` 分支
+- 对照组（老方式 `start /B` 起）：弹幕窗 fps 86、`overlay-stats.json` 正常刷新，说明代码本身没被动过
+- **没能验证的一环**：隐藏控制台下弹幕窗能不能起来。这台机器的沙箱不允许新建控制台窗口
+  ——`start /MIN` 和 `SW_HIDE` 都退化成"无控制台"，于是两条路都稳定复现代码 5。
+  真机双击是 `explorer` 起的进程，桌面环境正常，`SW_HIDE` 与"最小化可见窗口"只差一个显示参数。
+- `.vbs` 全 ASCII：wscript 按系统代码页读文件，中文注释会随代码页乱码，所以这个文件的注释一律英文
+
+### 编码
+
+`start-bg.vbs` 用 UTF-8 写，但内容全是 ASCII，字节与 ANSI 等价，wscript 读没问题。
+`控制中心.bat` 仍是 **GBK + CRLF**（91 行 / 91 个 CR、无 BOM），改动走
+`iconv GBK→UTF-8` → 改 → 统一 CRLF → `iconv` 回 GBK。
