@@ -961,3 +961,60 @@ manifest 是现拼的 JSON（app 装成应用时用得上），没落成文件�
 弹幕窗按 `feedPos` 做增量 seek，首次轮询直接跳到文件末尾，不回放历史。
 
 结论：内存峰值取决于「1 分钟内有多少条不重复弹幕」，跟挂多久无关。
+
+## 二十七、推送终于通了：Steam++ 的本地代理与证书吊销检查（2026-12-11 19:30）
+
+### 现象
+
+`git push` 报 `fatal: unable to access 'https://github.com/yuanli88/-/': Recv failure: Connection was reset`。
+换 TLS 后端、绕代理、关吊销检查全都没用 —— 因为一直以为是「网络被墙」。
+
+### 真正的原因
+
+`C:/Windows/System32/drivers/etc/hosts` 里有一段 `# Steam++ Start` 区块：
+
+```
+127.0.0.1 github.com
+127.0.0.1 api.github.com
+127.0.0.1 raw.githubusercontent.com
+...
+```
+
+Steam++（Watt Toolkit）的工作方式是「改 hosts 指到本机 + 本地反向代理转发」。所以：
+
+- 加速器开着（`Steam++.Accelerator` 监听 `127.0.0.1:443`）→ git 连的是本地代理，能转发到真 GitHub
+- 加速器没开 → `github.com` 解析到 `127.0.0.1`，443 没人监听 → **Connection was reset**
+
+判断方法：`netstat -ano | findstr :443` 看监听者是不是 `Steam++.Accelerator`。
+
+### 第二层坑：证书吊销检查
+
+代理会用自己的 CA（`CN=SteamTools Certificate, O=BeyondDimension`，已装进 Root）重签证书。
+信任链没问题，但 Windows 的 schannel 还要查吊销列表，查不到就报：
+
+```
+CRYPT_E_NO_REVOCATION_CHECK (0x80092012)
+```
+
+`curl --ssl-no-revoke` 能直接拿到 `HTTP/1.1 200 OK`（响应头里有 `Server: WattToolkit`，证实是它转发的）。
+git 对应的是 `http.schannelCheckRevoke=false`，但**必须同时显式指定后端**才生效：
+
+```bash
+git -c http.sslBackend=schannel -c http.schannelCheckRevoke=false push
+```
+
+只写 `schannelCheckRevoke=false` 不生效（第一次就踩了，报错一模一样）。已经写进全局配置。
+
+### 落地的东西
+
+- `推送.bat`（仓库根，UTF-8 + `chcp 65001`）：查系统 git，没有就用 PortableGit；清掉残留的
+  `HTTPS_PROXY`（WorkBuddy 沙箱会设一个 `127.0.0.1:53589`，git 会去连它）；
+  打印待推提交 → push → 打印远端最新提交
+- git 全局配置：`http.sslBackend=schannel`、`http.schannelCheckRevoke=false`
+- 根 README 加「把改动推回 GitHub」一节，把这两个前提写清楚
+
+### 编码坑
+
+第一版脚本按 GBK（控制台默认 936 代码页）写，脚本自己的中文正常，但 git 输出的 UTF-8 提交信息成了乱码；
+改成 `chcp 65001` + UTF-8 文件后两边都对。注意 Write 工具会沿袭已存在文件的编码，
+要 UTF-8 得先写到新文件名再覆盖。
